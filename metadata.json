@@ -1,0 +1,6 @@
+{
+  "name": "Moonbloc 3D Engine",
+  "description": "Moteur de modélisation 3D procédurale en Three.js et atelier visuel indépendant pour personnages anatomiques, visèmes, squelettes, animations et objets PBR.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

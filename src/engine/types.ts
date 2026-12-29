@@ -219,6 +219,53 @@ export interface LipSyncKeyframe {
   time: number; // seconds
   viseme: VisemeKey;
   weight: number;
+  phoneme?: string;
+  jawOpen?: number;        // 0 .. 1
+  lipSpread?: number;      // -1 (round) .. 1 (spread)
+  upperLipLift?: number;   // 0 .. 1
+  lowerLipTuck?: number;   // 0 .. 1 (F/V)
+  tongueLift?: number;     // 0 .. 1 (L/T/D/N/R/S/Z)
+  tongueProtrude?: number; // 0 .. 1
+  lipPress?: number;       // 0 .. 1 (M/P/B)
+  duration?: number;       // phoneme hold duration (s)
+}
+
+export interface LipSyncArticulation {
+  visemes: Record<VisemeKey, number>;
+  phoneme: string;
+  jawOpen: number;
+  lipSpread: number;
+  upperLipLift: number;
+  lowerLipTuck: number;
+  tongueLift: number;
+  tongueProtrude: number;
+  lipPress: number;
+}
+
+export type ExpressionPresetId =
+  | 'closed'
+  | 'open_light'
+  | 'open_medium'
+  | 'open_wide'
+  | 'smile_teeth'
+  | 'laugh'
+  | 'sad'
+  | 'angry'
+  | 'surprise'
+  | 'disgust'
+  | 'fear';
+
+export interface MouthDiagnosticMetrics {
+  jawAngleDeg: number;
+  lipOpeningMm: number;
+  upperTeethVisiblePct: number;
+  lowerTeethVisiblePct: number;
+  tongueState: 'repos' | 'élevée' | 'avant' | 'basse';
+  activePhoneme: string;
+  teethLipClearanceOk: boolean;
+  tongueTeethClearanceOk: boolean;
+  dentitionStage: 'infant_gums' | 'baby_primary' | 'child_mixed' | 'adult_full' | 'elder_full';
+  toothCountPerArch: number;
 }
 
 export interface LipSyncSequence {

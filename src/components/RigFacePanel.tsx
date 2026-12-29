@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Mic, MicOff, RotateCcw, Volume2 } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Mic, MicOff, RotateCcw, Volume2 } from 'lucide-react';
 import {
   ALL_VISEMES,
-  analyzeAudioEnergyToVisemes,
+  analyzeAudioEnergyDetailed,
   CharacterInstance,
+  extractLastPhonemeCue,
+  FRENCH_EXPRESSION_PRESETS,
   type ExpressionKey,
+  type ExpressionPresetId,
   type FacialTargetName,
+  type MicAnalysisResult,
+  type MouthDiagnosticMetrics,
   type VisemeKey,
 } from '../engine';
 
@@ -31,6 +36,21 @@ const EXPRESSION_LABELS: Array<{ key: ExpressionKey; label: string }> = [
   { key: 'eyeBlinkRight', label: 'Clignement droit' },
   { key: 'cheekPuff', label: 'Joues gonflées' },
 ];
+
+const TEST_PHRASES = [
+  { label: 'Bonjour / Surprise', text: 'Bonjour ! Oh, quelle magnifique surprise !' },
+  { label: 'CH / J / O / OU', text: 'Papa boit un chocolat chaud sous la pluie.' },
+  { label: 'M / P / B / F / V', text: 'Maman fabrique une belle valise bleue.' },
+  { label: 'Nasales / Langue', text: 'L’enfant chante tranquillement dans le vent.' },
+];
+
+const DENTITION_LABEL: Record<MouthDiagnosticMetrics['dentitionStage'], string> = {
+  infant_gums: 'Nourrisson (gencives)',
+  baby_primary: 'Bébé (dents de lait)',
+  child_mixed: 'Enfant (mixte)',
+  adult_full: 'Adulte (arcade complète)',
+  elder_full: 'Senior (arcade adulte)',
+};
 
 const CONTROLLABLE_BONES = [
   'Head',
@@ -67,13 +87,23 @@ export function RigFacePanel({
   const [eyeLookY, setEyeLookY] = useState(0);
   const [autoBlink, setAutoBlink] = useState(true);
   const [activeViseme, setActiveViseme] = useState<VisemeKey | null>(null);
-  const [speechText, setSpeechText] = useState('Bonjour, je suis un personnage créé avec Moonbloc 3D Engine.');
+  const [activePreset, setActivePreset] = useState<ExpressionPresetId | null>('closed');
+  const [speechText, setSpeechText] = useState('Bonjour ! Oh, quelle magnifique surprise !');
   const [micActive, setMicActive] = useState(false);
+  const [speechCueLabel, setSpeechCueLabel] = useState<string | null>(null);
+  const [diag, setDiag] = useState<MouthDiagnosticMetrics | null>(null);
   const [selectedBone, setSelectedBone] = useState('Head');
   const [boneRot, setBoneRot] = useState<[number, number, number]>([0, 0, 0]);
   const [ikReach, setIkReach] = useState(0);
 
-  const micRef = useRef<{ stream: MediaStream; ctx: AudioContext; raf: number } | null>(null);
+  const micRef = useRef<{
+    stream: MediaStream;
+    ctx: AudioContext;
+    raf: number;
+    recognition?: { stop: () => void };
+    prev?: MicAnalysisResult | null;
+    cue?: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (!character) return;
@@ -82,12 +112,24 @@ export function RigFacePanel({
     setEyeLookX(f.eyeLookX);
     setEyeLookY(f.eyeLookY);
     setAutoBlink(f.autoBlink);
+    setDiag(character.getMouthDiagnostics());
+  }, [character]);
+
+  // Poll live diagnostics gently during lip-sync or microphone playback
+  useEffect(() => {
+    if (!character) return;
+    const id = window.setInterval(() => {
+      const next = character.getMouthDiagnostics();
+      if (next) setDiag(next);
+    }, 120);
+    return () => window.clearInterval(id);
   }, [character]);
 
   useEffect(() => {
     return () => {
       if (micRef.current) {
         cancelAnimationFrame(micRef.current.raf);
+        micRef.current.recognition?.stop();
         micRef.current.stream.getTracks().forEach((t) => t.stop());
         micRef.current.ctx.close().catch(() => {});
         micRef.current = null;
@@ -96,33 +138,51 @@ export function RigFacePanel({
   }, []);
 
   const setExpression = (key: FacialTargetName, val: number) => {
+    setActivePreset(null);
     setInfluences((prev) => ({ ...prev, [key]: val }));
     character?.animateFace({ [key]: val });
+    setDiag(character?.getMouthDiagnostics() ?? null);
+  };
+
+  const applyPreset = (id: ExpressionPresetId) => {
+    if (!character) return;
+    setActivePreset(id);
+    setActiveViseme(null);
+    character.applyExpressionPreset(id);
+    setInfluences(character.getFacialState().influences);
+    setDiag(character.getMouthDiagnostics());
   };
 
   const triggerViseme = (viseme: VisemeKey) => {
     const isSame = activeViseme === viseme;
-    const reset: Partial<Record<FacialTargetName, number>> = {};
+    const reset: Partial<Record<FacialTargetName, number>> = { jawOpen: 0, mouthOpen: 0 };
     for (const v of ALL_VISEMES) reset[`viseme_${v}` as FacialTargetName] = 0;
-    if (!isSame) reset[`viseme_${viseme}` as FacialTargetName] = 0.95;
+    if (!isSame) reset[`viseme_${viseme}` as FacialTargetName] = 0.96;
     setActiveViseme(isSame ? null : viseme);
+    setActivePreset(null);
     setInfluences((prev) => ({ ...prev, ...reset }));
-    character?.animateFace(reset);
+    character?.animateFace(reset, undefined, isSame ? undefined : { phoneme: viseme });
+    setDiag(character?.getMouthDiagnostics() ?? null);
   };
 
-  const handleRunLipSync = () => {
-    if (!character || !speechText.trim()) return;
+  const handleRunLipSync = (textOverride?: string) => {
+    const phrase = (textOverride ?? speechText).trim();
+    if (!character || !phrase) return;
+    if (textOverride) setSpeechText(textOverride);
     setActiveViseme(null);
-    character.generateLipSync(speechText);
+    setActivePreset(null);
+    character.generateLipSync(phrase);
   };
 
   const toggleMicLipSync = async () => {
     if (micActive && micRef.current) {
       cancelAnimationFrame(micRef.current.raf);
+      micRef.current.recognition?.stop();
       micRef.current.stream.getTracks().forEach((t) => t.stop());
       await micRef.current.ctx.close().catch(() => {});
       micRef.current = null;
       setMicActive(false);
+      setSpeechCueLabel(null);
       character?.stopLipSync();
       return;
     }
@@ -132,19 +192,75 @@ export function RigFacePanel({
       const ctx = new AudioContext();
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.52;
       source.connect(analyser);
       const data = new Uint8Array(analyser.frequencyBinCount);
 
+      const entry: NonNullable<typeof micRef.current> = {
+        stream,
+        ctx,
+        raf: 0,
+        prev: null,
+        cue: null,
+      };
+
+      // Optional browser Web Speech API phonetic cue layer (graceful fallback when unavailable)
+      const w = window as unknown as {
+        SpeechRecognition?: new () => {
+          lang: string;
+          continuous: boolean;
+          interimResults: boolean;
+          onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+          onerror: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+        webkitSpeechRecognition?: new () => {
+          lang: string;
+          continuous: boolean;
+          interimResults: boolean;
+          onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+          onerror: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+      };
+      const SpeechCtor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+      if (SpeechCtor) {
+        try {
+          const rec = new SpeechCtor();
+          rec.lang = 'fr-FR';
+          rec.continuous = true;
+          rec.interimResults = true;
+          rec.onresult = (ev) => {
+            const lastIdx = ev.results.length - 1;
+            const transcript = lastIdx >= 0 ? ev.results[lastIdx][0]?.transcript ?? '' : '';
+            const cue = extractLastPhonemeCue(transcript);
+            entry.cue = cue;
+            setSpeechCueLabel(cue);
+          };
+          rec.onerror = () => {
+            entry.cue = null;
+          };
+          rec.start();
+          entry.recognition = rec;
+        } catch {
+          // ignore speech recognition unavailability in restricted iframes
+        }
+      }
+
       const loop = () => {
         analyser.getByteFrequencyData(data);
-        const mapped = analyzeAudioEnergyToVisemes(data);
-        character?.animateFace(mapped);
+        const res = analyzeAudioEnergyDetailed(data, entry.prev, entry.cue);
+        entry.prev = res;
+        character?.animateFace(res.influences, undefined, res.articulation);
         if (micRef.current) {
           micRef.current.raf = requestAnimationFrame(loop);
         }
       };
-      micRef.current = { stream, ctx, raf: requestAnimationFrame(loop) };
+      entry.raf = requestAnimationFrame(loop);
+      micRef.current = entry;
       setMicActive(true);
     } catch {
       setMicActive(false);
@@ -198,11 +314,42 @@ export function RigFacePanel({
         </button>
       </div>
 
+      {/* Live mouth & dentition diagnostic card */}
+      {diag && (
+        <div className="rounded-md border border-slate-200 bg-slate-50/90 p-2.5 text-[11px] dark:border-slate-700/80 dark:bg-[#14171E]">
+          <div className="mb-1.5 flex items-center justify-between font-medium text-slate-700 dark:text-slate-200">
+            <span>Diagnostic buccal</span>
+            <span className="font-mono-num text-blue-600 dark:text-blue-400">
+              {diag.activePhoneme} · {diag.jawAngleDeg.toFixed(1)}°
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-slate-600 dark:text-slate-400">
+            <div>Ouverture : <span className="font-mono-num text-slate-800 dark:text-slate-200">{diag.lipOpeningMm.toFixed(1)} mm</span></div>
+            <div>Langue : <span className="text-slate-800 dark:text-slate-200">{diag.tongueState}</span></div>
+            <div>Dents haut : <span className="font-mono-num text-slate-800 dark:text-slate-200">{diag.upperTeethVisiblePct}%</span></div>
+            <div>Dents bas : <span className="font-mono-num text-slate-800 dark:text-slate-200">{diag.lowerTeethVisiblePct}%</span></div>
+            <div className="col-span-2 truncate">
+              Arcade : <span className="text-slate-800 dark:text-slate-200">{DENTITION_LABEL[diag.dentitionStage]} ({diag.toothCountPerArch}×2)</span>
+            </div>
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-1.5 border-t border-slate-200/80 pt-1.5 dark:border-slate-800">
+            <span className={`inline-flex items-center gap-1 ${diag.teethLipClearanceOk ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+              {diag.teethLipClearanceOk ? <CheckCircle2 className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
+              Dents/Lèvres
+            </span>
+            <span className={`inline-flex items-center gap-1 ${diag.tongueTeethClearanceOk ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+              {diag.tongueTeethClearanceOk ? <CheckCircle2 className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
+              Langue/Dents
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Sub tabs */}
       <div className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-1 dark:bg-[#1E222B]">
         {([
           ['face', 'Expressions'],
-          ['visemes', 'Visèmes (10)'],
+          ['visemes', 'Visèmes & Voix'],
           ['bones', 'Os & IK'],
         ] as const).map(([id, label]) => (
           <button
@@ -222,7 +369,30 @@ export function RigFacePanel({
 
       {subTab === 'face' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
+          {/* Quick visual test states */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Tests d’ouverture & expressions
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {FRENCH_EXPRESSION_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyPreset(p.id)}
+                  className={`rounded px-1.5 py-1.5 text-[11px] font-medium transition-colors ${
+                    activePreset === p.id
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-[#1E222B] dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between border-t border-slate-200 pt-2.5 dark:border-slate-800">
             <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
               <input
                 type="checkbox"
@@ -241,8 +411,10 @@ export function RigFacePanel({
                 character?.resetFace();
                 setInfluences({});
                 setActiveViseme(null);
+                setActivePreset('closed');
                 setEyeLookX(0);
                 setEyeLookY(0);
+                setDiag(character?.getMouthDiagnostics() ?? null);
               }}
               className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
@@ -323,7 +495,7 @@ export function RigFacePanel({
         <div className="space-y-4">
           <div className="space-y-2">
             <div className="text-xs text-slate-500 dark:text-slate-400">
-              Cliquez sur un phonème pour tester sa forme buccale :
+              Phonèmes & visèmes (cliquez pour tester) :
             </div>
             <div className="grid grid-cols-5 gap-1.5">
               {ALL_VISEMES.map((v) => (
@@ -331,7 +503,7 @@ export function RigFacePanel({
                   key={v}
                   type="button"
                   onClick={() => triggerViseme(v)}
-                  className={`rounded-md py-2.5 text-sm font-semibold transition-colors ${
+                  className={`rounded-md py-2 text-sm font-semibold transition-colors ${
                     activeViseme === v
                       ? 'bg-blue-600 text-white'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-[#1E222B] dark:text-slate-200 dark:hover:bg-slate-700'
@@ -345,7 +517,19 @@ export function RigFacePanel({
 
           <div className="space-y-2 border-t border-slate-200 pt-3.5 dark:border-slate-800">
             <div className="text-xs font-medium text-slate-700 dark:text-slate-200">
-              Synchronisation labiale (texte → visèmes)
+              Synchronisation labiale française (coarticulation)
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {TEST_PHRASES.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => handleRunLipSync(p.text)}
+                  className="rounded bg-slate-100 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-200 dark:bg-[#1E222B] dark:text-slate-300 dark:hover:bg-slate-700"
+                >
+                  {p.label}
+                </button>
+              ))}
             </div>
             <textarea
               value={speechText}
@@ -356,7 +540,7 @@ export function RigFacePanel({
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={handleRunLipSync}
+                onClick={() => handleRunLipSync()}
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-500"
               >
                 <Volume2 className="h-3.5 w-3.5" /> Lire la séquence
@@ -374,6 +558,11 @@ export function RigFacePanel({
                 {micActive ? 'Stop' : 'Micro'}
               </button>
             </div>
+            {micActive && speechCueLabel && (
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Phonème détecté : <span className="font-mono-num font-semibold text-blue-500">{speechCueLabel}</span>
+              </div>
+            )}
           </div>
         </div>
       )}

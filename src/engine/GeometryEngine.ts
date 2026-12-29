@@ -582,13 +582,15 @@ export function createHairRibbonGeometry(
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  // 4-sided diamond/elliptical cross-section per ribbon for volumetric light catch
+  // Gently arched organic strand-clump cross-section (soft rounded crown top, slim tapered edges)
   const profile: Array<[number, number, number]> = [
-    [-1, 0, 0],
-    [0, 1, 0.25],
-    [1, 0, 0.5],
-    [0, -1, 0.75],
-    [-1, 0, 1.0],
+    [-1.0, -0.18, 0.0],
+    [-0.52, 0.68, 0.2],
+    [0.0, 1.0, 0.42],
+    [0.52, 0.68, 0.64],
+    [1.0, -0.18, 0.84],
+    [0.0, -0.62, 0.94],
+    [-1.0, -0.18, 1.0],
   ];
   const cols = profile.length;
   const p = new THREE.Vector3();
@@ -599,8 +601,8 @@ export function createHairRibbonGeometry(
     curve.getPointAt(t, p);
     const N = frames.normals[i];
     const B = frames.binormals[i];
-    const width = widthBase * THREE.MathUtils.lerp(1.0, taperTip, Math.pow(t, 1.35)) * (t < 0.08 ? 0.8 + t * 2.5 : 1);
-    const thick = thicknessBase * THREE.MathUtils.lerp(1.0, taperTip * 0.8, t);
+    const width = widthBase * THREE.MathUtils.lerp(1.0, taperTip, Math.pow(t, 1.28)) * (t < 0.08 ? 0.72 + t * 3.5 : 1);
+    const thick = thicknessBase * THREE.MathUtils.lerp(1.0, taperTip * 0.72, Math.pow(t, 1.1));
     const twist = twistTurns * Math.PI * 2 * t;
     const ct = Math.cos(twist);
     const st = Math.sin(twist);

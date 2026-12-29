@@ -13,7 +13,11 @@ import {
 import { buildObjectModel } from './ObjectEngine';
 import { buildCharacterAnimationClips } from './AnimationEngine';
 import { computeMorphologyProfile } from './MorphologyEngine';
-import { sampleLipSyncAt, textToLipSync } from './FacialEngine';
+import {
+  FRENCH_EXPRESSION_PRESETS,
+  sampleArticulationAt,
+  textToLipSync,
+} from './FacialEngine';
 import { inspectCharacter } from './InspectionEngine';
 import { exportObjectToGLB, triggerBlobDownload } from './Exporter';
 import { MaterialEngine } from './MaterialEngine';
@@ -34,6 +38,7 @@ import {
   type ClothingParams,
   type CommandSchema,
   type DeepPartial,
+  type ExpressionPresetId,
   type EyeParams,
   type FacialState,
   type FacialTargetName,
@@ -41,7 +46,9 @@ import {
   type HairStyle,
   type HeadParams,
   type InspectionReport,
+  type LipSyncArticulation,
   type LipSyncSequence,
+  type MouthDiagnosticMetrics,
   type ObjectCategory,
   type ObjectSpec,
   type SkullShape,
@@ -56,6 +63,7 @@ export class CharacterInstance {
   private activeAction: THREE.AnimationAction | null = null;
   private activeAnimationName: AnimationName = 'idle';
   private facialState: FacialState = createNeutralFacialState();
+  private facialArticulation: Partial<Omit<LipSyncArticulation, 'visemes'>> | undefined;
   private lipSyncSeq: LipSyncSequence | null = null;
   private lipSyncTime = 0;
   private blinkTimer = 2.4;
@@ -163,7 +171,8 @@ export class CharacterInstance {
       this.built,
       this.facialState.influences,
       this.facialState.eyeLookX,
-      this.facialState.eyeLookY
+      this.facialState.eyeLookY,
+      this.facialArticulation
     );
   }
 
@@ -263,7 +272,8 @@ export class CharacterInstance {
 
   animateFace(
     expressionMap: Partial<Record<FacialTargetName, number>>,
-    eyeLook?: { x?: number; y?: number }
+    eyeLook?: { x?: number; y?: number },
+    articulation?: Partial<Omit<LipSyncArticulation, 'visemes'>>
   ): this {
     for (const [key, val] of Object.entries(expressionMap)) {
       if (val !== undefined && key in this.facialState.influences) {
@@ -272,13 +282,33 @@ export class CharacterInstance {
     }
     if (eyeLook?.x !== undefined) this.facialState.eyeLookX = THREE.MathUtils.clamp(eyeLook.x, -1, 1);
     if (eyeLook?.y !== undefined) this.facialState.eyeLookY = THREE.MathUtils.clamp(eyeLook.y, -1, 1);
+    if (articulation !== undefined) {
+      this.facialArticulation = articulation;
+    }
     applyFacialInfluences(
       this.built,
       this.facialState.influences,
       this.facialState.eyeLookX,
-      this.facialState.eyeLookY
+      this.facialState.eyeLookY,
+      this.facialArticulation
     );
     return this;
+  }
+
+  applyExpressionPreset(presetId: ExpressionPresetId): this {
+    const preset = FRENCH_EXPRESSION_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return this;
+    const autoBlink = this.facialState.autoBlink;
+    this.facialState = createNeutralFacialState();
+    this.facialState.autoBlink = autoBlink;
+    this.lipSyncSeq = null;
+    this.facialArticulation = preset.articulation;
+    return this.animateFace(preset.influences, undefined, preset.articulation);
+  }
+
+  getMouthDiagnostics(): MouthDiagnosticMetrics | null {
+    const headBone = this.built.rig.bonesByName.get('Head');
+    return (headBone?.userData.mouthDiagnostics as MouthDiagnosticMetrics | undefined) ?? null;
   }
 
   setAutoBlink(enabled: boolean): this {
@@ -291,7 +321,8 @@ export class CharacterInstance {
     this.facialState = createNeutralFacialState();
     this.facialState.autoBlink = autoBlink;
     this.lipSyncSeq = null;
-    applyFacialInfluences(this.built, this.facialState.influences, 0, 0);
+    this.facialArticulation = undefined;
+    applyFacialInfluences(this.built, this.facialState.influences, 0, 0, undefined);
     return this;
   }
 
@@ -304,11 +335,13 @@ export class CharacterInstance {
 
   stopLipSync(): void {
     this.lipSyncSeq = null;
+    this.facialArticulation = undefined;
     const visReset: Partial<Record<FacialTargetName, number>> = {
+      jawOpen: 0, mouthOpen: 0,
       viseme_A: 0, viseme_E: 0, viseme_I: 0, viseme_O: 0, viseme_U: 0,
       viseme_F: 0, viseme_V: 0, viseme_M: 0, viseme_P: 0, viseme_B: 0,
     };
-    this.animateFace(visReset);
+    this.animateFace(visReset, undefined, undefined);
   }
 
   setBoneRotation(boneName: string, rx: number, ry: number, rz: number): boolean {
@@ -345,12 +378,24 @@ export class CharacterInstance {
       if (this.lipSyncTime > this.lipSyncSeq.duration) {
         this.stopLipSync();
       } else {
-        const sampled = sampleLipSyncAt(this.lipSyncSeq, this.lipSyncTime);
-        const map: Partial<Record<FacialTargetName, number>> = {};
-        for (const [k, v] of Object.entries(sampled)) {
+        const art = sampleArticulationAt(this.lipSyncSeq, this.lipSyncTime);
+        const map: Partial<Record<FacialTargetName, number>> = {
+          jawOpen: art.jawOpen,
+          mouthOpen: art.jawOpen * 0.62,
+        };
+        for (const [k, v] of Object.entries(art.visemes)) {
           map[`viseme_${k}` as FacialTargetName] = v;
         }
-        this.animateFace(map);
+        this.animateFace(map, undefined, {
+          phoneme: art.phoneme,
+          jawOpen: art.jawOpen,
+          lipSpread: art.lipSpread,
+          upperLipLift: art.upperLipLift,
+          lowerLipTuck: art.lowerLipTuck,
+          tongueLift: art.tongueLift,
+          tongueProtrude: art.tongueProtrude,
+          lipPress: art.lipPress,
+        });
       }
     }
 
@@ -364,7 +409,7 @@ export class CharacterInstance {
         this.blinkProgress = Math.max(0, this.blinkProgress - delta * 6.5);
         const blink = Math.sin(this.blinkProgress * Math.PI);
         const inf = { ...this.facialState.influences, eyeBlinkLeft: blink, eyeBlinkRight: blink };
-        applyFacialInfluences(this.built, inf, this.facialState.eyeLookX, this.facialState.eyeLookY);
+        applyFacialInfluences(this.built, inf, this.facialState.eyeLookX, this.facialState.eyeLookY, this.facialArticulation);
       }
     }
   }

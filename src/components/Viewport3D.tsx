@@ -11,7 +11,7 @@ import {
   type QualityProfileName,
 } from '../engine';
 
-export type CameraPreset = 'three_quarter' | 'front' | 'profile' | 'back' | 'face' | 'full';
+export type CameraPreset = 'three_quarter' | 'front' | 'profile' | 'back' | 'top' | 'face' | 'full';
 
 export interface Viewport3DHandle {
   setCameraPreset: (preset: CameraPreset) => void;
@@ -39,6 +39,7 @@ const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; targ
   front: { pos: [0, 1.22, 2.7], target: [0, 0.92, 0] },
   profile: { pos: [2.7, 1.22, 0], target: [0, 0.92, 0] },
   back: { pos: [0, 1.22, -2.7], target: [0, 0.92, 0] },
+  top: { pos: [0, 2.35, 0.25], target: [0, 1.55, 0] },
   face: { pos: [0.16, 1.56, 0.72], target: [0, 1.46, 0] },
   full: { pos: [2.2, 1.65, 3.4], target: [0, 0.85, 0] },
 };
@@ -239,10 +240,16 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       const eyeY = lm ? lm.eyeY : h * 0.89;
       ctx.desiredTarget.set(0, eyeY, 0);
       ctx.desiredPos.set(
-        headH * 0.65,
-        eyeY + headH * 0.1,
-        Math.max(0.32, headH * 3.15 * aspectPad)
+        headH * 0.58,
+        eyeY + headH * 0.06,
+        Math.max(0.32, headH * 2.95 * aspectPad)
       );
+    } else if (preset === 'top') {
+      const lm = stateRef.current.character?.getBuilt().landmarks;
+      const headH = lm ? Math.max(0.14, (lm.headTopY - lm.jawY) * 1.15) : h * 0.135;
+      const crownY = lm ? lm.headTopY - headH * 0.22 : h * 0.94;
+      ctx.desiredTarget.set(0, crownY, -headH * 0.05);
+      ctx.desiredPos.set(0, crownY + Math.max(0.36, headH * 2.6 * aspectPad), headH * 0.42);
     } else if (sceneMode === 'object') {
       ctx.desiredTarget.set(0, 0.72, 0);
       ctx.desiredPos.set(

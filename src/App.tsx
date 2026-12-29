@@ -54,6 +54,7 @@ const CAMERA_BTNS: Array<{ id: CameraPreset; label: string }> = [
   { id: 'front', label: 'Face' },
   { id: 'profile', label: 'Profil' },
   { id: 'back', label: 'Dos' },
+  { id: 'top', label: 'Dessus' },
   { id: 'face', label: 'Visage' },
 ];
 

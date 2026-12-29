@@ -47,7 +47,12 @@ import {
   type RigBuildResult,
 } from './SkeletonEngine';
 import { generateFaceMorphTargets } from './FacialEngine';
-import type { CharacterSpec, FacialTargetName } from './types';
+import type {
+  CharacterSpec,
+  FacialTargetName,
+  LipSyncArticulation,
+  MouthDiagnosticMetrics,
+} from './types';
 
 export { resolveBodyGender };
 
@@ -66,6 +71,7 @@ export interface BuiltCharacter {
   browRight: THREE.Mesh;
   lowerTeethGroup: THREE.Group;
   tongueMesh: THREE.Mesh;
+  jawPivot?: THREE.Group;
   hairGroup: THREE.Group;
   clothingGroup: THREE.Group;
   skinnedMeshes: THREE.SkinnedMesh[];
@@ -294,13 +300,13 @@ function buildSculptedHeadSDF(
       d = smin(d, browRidge, headW * 0.054);
     }
 
-    // Recessed orbital sockets cleanly beneath the brow overhang
+    // Deeper anatomical orbital sockets cleanly beneath brow overhang (integrated eyeballs!)
     const socket = sdEllipsoid(
       ax, y, z,
-      eyeX, eyeY, headD * (isMale ? 0.41 : 0.402),
-      headW * 0.106 * morph.eyeRadiusMul * 0.94, headH * 0.052 * morph.eyeRadiusMul * 0.95, headD * 0.092
+      eyeX, eyeY, headD * (isMale ? 0.415 : 0.408),
+      headW * 0.112 * morph.eyeRadiusMul * 0.96, headH * 0.056 * morph.eyeRadiusMul * 0.97, headD * 0.105
     );
-    d = smax(d, -socket, headW * 0.038);
+    d = smax(d, -socket, headW * 0.036);
 
     // 7. Structured anatomical nose (age-scaled bridge & length + refined alar wings)
     const nasionCut = sdEllipsoid(ax, y, z, 0, noseTopY + headH * 0.024, headD * 0.456, headW * 0.078, headH * 0.022, headD * 0.042);
@@ -321,60 +327,75 @@ function buildSculptedHeadSDF(
       0, noseTipY, noseTipZ,
       bridgeR * 1.0, bridgeR * 1.12
     );
-    const noseTip = sdEllipsoid(ax, y, z, 0, noseTipY, noseTipZ, noseW * 0.58, headH * 0.027, headD * 0.04);
-    const alar = sdEllipsoid(ax, y, z, noseW * 0.56, noseTipY - headH * 0.011, noseTipZ - headD * 0.044, noseW * 0.44, headH * 0.023, headD * 0.036);
+    const noseTip = sdEllipsoid(ax, y, z, 0, noseTipY, noseTipZ, noseW * 0.58, headH * 0.027, headD * 0.042);
+    const alar = sdEllipsoid(ax, y, z, noseW * 0.56, noseTipY - headH * 0.011, noseTipZ - headD * 0.044, noseW * 0.45, headH * 0.024, headD * 0.038);
     let noseD = smin(noseBridge, noseLower, headW * 0.028);
     noseD = smin(noseD, noseTip, headW * 0.028);
     noseD = smin(noseD, alar, headW * 0.026);
-    d = smin(d, noseD, headW * 0.04);
+    d = smin(d, noseD, headW * 0.038);
 
-    // Subtle underside nostrils
-    const nostril = sdEllipsoid(ax, y, z, noseW * 0.36, noseTipY - headH * 0.027, noseTipZ - headD * 0.044, noseW * 0.16, headH * 0.011, headD * 0.023);
+    // Subtle alar-facial groove framing each nostril wing cleanly
+    const alarCrease = sdCapsule(
+      ax, y, z,
+      noseW * 0.92, noseTipY + headH * 0.008, noseTipZ - headD * 0.056,
+      noseW * 0.78, noseTipY - headH * 0.022, noseTipZ - headD * 0.034,
+      headW * 0.009
+    );
+    d = smax(d, -alarCrease, headW * 0.018);
+
+    // Deeper realistic underside nostrils
+    const nostril = sdEllipsoid(ax, y, z, noseW * 0.36, noseTipY - headH * 0.026, noseTipZ - headD * 0.042, noseW * 0.175, headH * 0.013, headD * 0.028);
     d = smax(d, -nostril, headW * 0.01);
 
     // Subtle nasolabial creases on mature / elder faces (zero harsh scars!)
-    if (morph.nasolabialDepth > 0.25) {
-      const nlDepth = (morph.nasolabialDepth - 0.25) * 0.0085;
+    if (morph.nasolabialDepth > 0.22) {
+      const nlDepth = (morph.nasolabialDepth - 0.22) * 0.0092;
       const naso = sdCapsule(
         ax, y, z,
-        noseW * 0.88, noseTipY - headH * 0.012, noseTipZ - headD * 0.055,
-        mouthHalfW * 1.08, mouthY - headH * 0.012, headD * 0.365,
+        noseW * 0.9, noseTipY - headH * 0.012, noseTipZ - headD * 0.056,
+        mouthHalfW * 1.1, mouthY - headH * 0.01, headD * 0.362,
         headW * Math.max(0.005, nlDepth)
       );
       d = smax(d, -naso, headW * 0.024);
     }
 
-    // 8. Soft philtrum & gently sculpted CLOSED neutral lips
-    const philtrum = sdCapsule(ax, y, z, 0, noseTipY - headH * 0.032, headD * 0.442, 0, mouthY + lipT * 1.2, headD * 0.436, headW * 0.011);
-    d = smax(d, -philtrum, headW * 0.022);
+    // 8. Soft philtrum, distinct upper/lower lip mounds & REAL RECESSED ORAL VESTIBULE
+    const philtrum = sdCapsule(ax, y, z, 0, noseTipY - headH * 0.032, headD * 0.442, 0, mouthY + lipT * 1.25, headD * 0.436, headW * 0.012);
+    d = smax(d, -philtrum, headW * 0.02);
 
     const upperLip = sdRoundCone(
       ax, y, z,
-      0, mouthY + lipT * 0.52, headD * 0.415,
-      mouthHalfW, mouthY - lipT * 0.04, headD * 0.335,
-      lipT * 0.85, lipT * 0.36
+      0, mouthY + lipT * 0.72, headD * 0.41,
+      mouthHalfW, mouthY + lipT * 0.04, headD * 0.335,
+      lipT * 0.78, lipT * 0.34
     );
     const lowerLip = sdRoundCone(
       ax, y, z,
-      0, mouthY - lipT * 0.62, headD * 0.408,
-      mouthHalfW * 0.92, mouthY - lipT * 0.12, headD * 0.334,
-      lipT * 0.94, lipT * 0.34
+      0, mouthY - lipT * 0.86, headD * 0.406,
+      mouthHalfW * 0.92, mouthY - lipT * 0.14, headD * 0.334,
+      lipT * 0.86, lipT * 0.32
     );
-    d = smin(d, upperLip, headW * 0.024);
-    d = smin(d, lowerLip, headW * 0.024);
+    d = smin(d, upperLip, headW * 0.022);
+    d = smin(d, lowerLip, headW * 0.022);
 
-    // Shallow soft lip parting crease
-    const oralCrease = sdRoundCone(
+    // Real carved mouth opening + deep dark oral cavity vestibule behind lips so opening reveals TEETH & CAVITY (never flat skin!)
+    const mouthSlot = sdRoundCone(
       ax, y, z,
-      0, mouthY - lipT * 0.04, headD * 0.448,
-      mouthHalfW * 0.86, mouthY - lipT * 0.09, headD * 0.362,
-      lipT * 0.14, lipT * 0.08
+      0, mouthY - lipT * 0.04, headD * 0.465,
+      mouthHalfW * 0.92, mouthY - lipT * 0.08, headD * 0.345,
+      lipT * 0.56, lipT * 0.2
     );
-    d = smax(d, -oralCrease, headW * 0.01);
+    const oralPocket = sdEllipsoid(
+      ax, y, z,
+      0, mouthY - headH * 0.004, headD * 0.315,
+      mouthHalfW * 1.06, headH * 0.038, headD * 0.145
+    );
+    d = smax(d, -mouthSlot, headW * 0.012);
+    d = smax(d, -oralPocket, headW * 0.018);
 
     // Clean mentolabial fold between lower lip & chin
-    const chinFold = sdCapsule(ax, y, z, 0, mouthY - lipT * 1.85, headD * 0.425, headW * 0.08, mouthY - lipT * 1.8, headD * 0.388, headH * 0.013);
-    d = smax(d, -chinFold, headW * 0.026);
+    const chinFold = sdCapsule(ax, y, z, 0, mouthY - lipT * 2.05, headD * 0.422, headW * 0.08, mouthY - lipT * 1.98, headD * 0.386, headH * 0.014);
+    d = smax(d, -chinFold, headW * 0.024);
 
     // 9. Clean underside of jaw + cervical stem
     const submentalPlane = headH * 0.058 - y;
@@ -946,69 +967,312 @@ function buildSculptedEarGeometry(size: number, quality: QualityConfig): THREE.B
   return merged;
 }
 
-/** Soft low-profile vermilion lip overlays seated flush over sculpted SDF lip contours */
+/** Independently modeled vermilion upper lip, lower lip, and flexible corner commissures */
 function buildLipsGeometry(
   spec: CharacterSpec,
   headW: number,
   headH: number,
   headD: number,
   quality: QualityConfig
-): { upper: THREE.BufferGeometry; lower: THREE.BufferGeometry } {
+): { upper: THREE.BufferGeometry; lower: THREE.BufferGeometry; corner: THREE.BufferGeometry; mouthHalfW: number; thickBase: number } {
   const m = spec.mouth;
-  const mouthHalfW = headW * 0.156 * m.width * (m.shape === 'wide' ? 1.12 : 1.0);
-  const thickBase = headH * 0.0175 * m.lipThickness * (m.shape === 'full' ? 1.2 : m.shape === 'thin' ? 0.72 : 1.0);
+  const mouthHalfW = headW * 0.158 * m.width * (m.shape === 'wide' ? 1.12 : 1.0);
+  const thickBase = headH * 0.0185 * m.lipThickness * (m.shape === 'full' ? 1.18 : m.shape === 'thin' ? 0.74 : 1.0);
 
+  // Curved labial arc hugging maxillary contour right in front of the upper dental arch
   const upperCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-mouthHalfW * 0.94, -thickBase * 0.28, -headD * 0.052),
-    new THREE.Vector3(-mouthHalfW * 0.45, thickBase * 0.34, -headD * 0.008),
-    new THREE.Vector3(-mouthHalfW * 0.14, thickBase * (m.shape === 'cupid' ? 0.68 : 0.48), headD * 0.012),
-    new THREE.Vector3(0, thickBase * (m.shape === 'cupid' ? 0.4 : 0.46), headD * 0.015),
-    new THREE.Vector3(mouthHalfW * 0.14, thickBase * (m.shape === 'cupid' ? 0.68 : 0.48), headD * 0.012),
-    new THREE.Vector3(mouthHalfW * 0.45, thickBase * 0.34, -headD * 0.008),
-    new THREE.Vector3(mouthHalfW * 0.94, -thickBase * 0.28, -headD * 0.052),
+    new THREE.Vector3(-mouthHalfW * 0.96, -thickBase * 0.34, -headD * 0.068),
+    new THREE.Vector3(-mouthHalfW * 0.48, thickBase * 0.34, -headD * 0.016),
+    new THREE.Vector3(-mouthHalfW * 0.14, thickBase * (m.shape === 'cupid' ? 0.7 : 0.48), headD * 0.008),
+    new THREE.Vector3(0, thickBase * (m.shape === 'cupid' ? 0.38 : 0.44), headD * 0.012),
+    new THREE.Vector3(mouthHalfW * 0.14, thickBase * (m.shape === 'cupid' ? 0.7 : 0.48), headD * 0.008),
+    new THREE.Vector3(mouthHalfW * 0.48, thickBase * 0.34, -headD * 0.016),
+    new THREE.Vector3(mouthHalfW * 0.96, -thickBase * 0.34, -headD * 0.068),
   ]);
 
   const lowerCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-mouthHalfW * 0.88, -thickBase * 0.26, -headD * 0.052),
-    new THREE.Vector3(-mouthHalfW * 0.38, -thickBase * 0.56, 0),
-    new THREE.Vector3(0, -thickBase * 0.68, headD * 0.012),
-    new THREE.Vector3(mouthHalfW * 0.38, -thickBase * 0.56, 0),
-    new THREE.Vector3(mouthHalfW * 0.88, -thickBase * 0.26, -headD * 0.052),
+    new THREE.Vector3(-mouthHalfW * 0.94, -thickBase * 0.32, -headD * 0.068),
+    new THREE.Vector3(-mouthHalfW * 0.44, -thickBase * 0.56, -headD * 0.012),
+    new THREE.Vector3(0, -thickBase * 0.68, headD * 0.008),
+    new THREE.Vector3(mouthHalfW * 0.44, -thickBase * 0.56, -headD * 0.012),
+    new THREE.Vector3(mouthHalfW * 0.94, -thickBase * 0.32, -headD * 0.068),
   ]);
 
-  const rMin = thickBase * 0.18;
-  const lipTubSegs = computeAdaptiveSegments(22, 'face', quality, 14);
-  const lipRadSegs = computeAdaptiveSegments(10, 'face', quality, 6);
+  const rMin = thickBase * 0.26;
+  const lipTubSegs = computeAdaptiveSegments(26, 'face', quality, 16);
+  const lipRadSegs = computeAdaptiveSegments(12, 'face', quality, 8);
   const upper = createVariableTube(
     upperCurve, lipTubSegs, lipRadSegs,
-    (t) => Math.max(rMin, thickBase * 0.52 * Math.pow(Math.sin(t * Math.PI), 0.6)),
+    (t) => Math.max(rMin, thickBase * 0.66 * Math.pow(Math.sin(t * Math.PI), 0.54)),
     true
   );
   const lower = createVariableTube(
     lowerCurve, lipTubSegs, lipRadSegs,
-    (t) => Math.max(rMin, thickBase * 0.64 * Math.pow(Math.sin(t * Math.PI), 0.52)),
+    (t) => Math.max(rMin, thickBase * 0.78 * Math.pow(Math.sin(t * Math.PI), 0.48)),
     true
   );
-  return { upper, lower };
+  // Subtle rounded commissure bead joining upper & lower lips seamlessly when mouth stretches wide
+  const corner = new THREE.SphereGeometry(thickBase * 0.34, 10, 8);
+  corner.scale(0.86, 0.92, 0.78);
+  return { upper, lower, corner, mouthHalfW, thickBase };
 }
 
-function buildDentalArchGeometry(headW: number, headH: number, toothCount = 8, isUpper = true): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const archR = headW * 0.122;
-  const toothH = headH * (isUpper ? 0.021 : 0.018);
-  const toothW = headW * 0.025;
-  for (let i = 0; i < toothCount; i++) {
-    const u = (i / (toothCount - 1)) * 2 - 1;
-    const ang = u * 0.82;
-    const w = toothW * (Math.abs(u) < 0.3 && isUpper ? 1.14 : 0.92);
-    const tGeo = new THREE.BoxGeometry(w, toothH, headW * 0.013);
-    tGeo.rotateY(-ang);
-    tGeo.translate(Math.sin(ang) * archR, 0, Math.cos(ang) * archR * 0.76);
-    parts.push(tGeo);
+type DentitionStage = MouthDiagnosticMetrics['dentitionStage'];
+
+function resolveDentitionStage(age: number): {
+  stage: DentitionStage;
+  toothCount: number;
+  crownScale: number;
+  spacingMul: number;
+  enamelHex: string;
+  enamelRough: number;
+  gumRecede: number;
+} {
+  if (age < 0.85) {
+    return { stage: 'infant_gums', toothCount: age > 0.62 ? 2 : 0, crownScale: 0.42, spacingMul: 1.1, enamelHex: '#f6f3ec', enamelRough: 0.22, gumRecede: 0 };
   }
-  const merged = mergeNormalizedGeometries(parts);
-  parts.forEach((p) => p.dispose());
-  return merged;
+  if (age < 2.6) {
+    return { stage: 'baby_primary', toothCount: 8, crownScale: 0.7, spacingMul: 1.04, enamelHex: '#f6f2e8', enamelRough: 0.2, gumRecede: 0 };
+  }
+  if (age < 10.5) {
+    return { stage: 'child_mixed', toothCount: 10, crownScale: 0.84, spacingMul: 1.02, enamelHex: '#f3eee2', enamelRough: 0.19, gumRecede: 0 };
+  }
+  if (age < 60) {
+    return { stage: 'adult_full', toothCount: 14, crownScale: 1.0, spacingMul: 0.96, enamelHex: '#f0eadb', enamelRough: 0.18, gumRecede: 0 };
+  }
+  return { stage: 'elder_full', toothCount: 14, crownScale: 0.98, spacingMul: 0.98, enamelHex: '#dfd3bc', enamelRough: 0.28, gumRecede: 0.22 };
+}
+
+/** Sculpted individual tooth geometry (chisel incisor, pointed canine, oval premolar, wide molar) */
+function createSingleToothGeometry(
+  kind: 'central' | 'lateral' | 'canine' | 'premolar' | 'molar',
+  w: number,
+  h: number,
+  d: number,
+  isUpper: boolean,
+  seg: number
+): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(0.5, seg, Math.max(6, seg - 2));
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const dir = isUpper ? -1 : 1; // incisal edge faces down for upper arch, up for lower arch
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i); // -0.5..0.5
+    let y = pos.getY(i); // -0.5..0.5
+    let z = pos.getZ(i); // -0.5..0.5
+
+    // Vertical factor from gum neck (0) to biting edge (1)
+    const towardEdge = THREE.MathUtils.clamp((y * dir + 0.5), 0, 1);
+
+    // Sculpted anatomical labial convexity + flattened lingual surface
+    if (z < 0) z *= kind === 'molar' || kind === 'premolar' ? 0.85 : 0.45;
+    else z *= 1.0 - towardEdge * (kind === 'central' || kind === 'lateral' ? 0.42 : 0.22);
+
+    // Taper width slightly into the gum neck
+    const neckTaper = THREE.MathUtils.lerp(0.76, 1.0, Math.pow(towardEdge, 0.55));
+    x *= neckTaper;
+
+    // Shape distinct biting edge per tooth type
+    if (kind === 'central' || kind === 'lateral') {
+      // Softly rounded natural chisel crown
+      if (towardEdge > 0.7) {
+        const sq = Math.pow(Math.abs(x) * 2, 2.0) * 0.095;
+        y = dir * (0.47 - sq);
+      }
+      x = Math.sign(x) * Math.pow(Math.abs(x) * 2, 0.84) * 0.5 * neckTaper;
+    } else if (kind === 'canine') {
+      // Gentle natural rounded human cusp (never sharp/fang-like!)
+      if (towardEdge > 0.68) {
+        const cusp = Math.pow(Math.max(0, 1 - Math.abs(x) * 2.0), 1.35) * 0.065;
+        y = dir * (0.43 + cusp);
+      }
+    } else if (kind === 'premolar') {
+      if (towardEdge > 0.74) {
+        y = dir * (0.44 + (Math.abs(z) > 0.12 ? 0.035 : -0.015));
+      }
+    } else {
+      // Molar: broader gently multi-cusped occlusal block
+      x = Math.sign(x) * Math.pow(Math.abs(x) * 2, 0.72) * 0.5 * neckTaper;
+      z = Math.sign(z) * Math.pow(Math.abs(z) * 2, 0.76) * 0.5;
+      if (towardEdge > 0.78) {
+        const cuspRipple = Math.cos(x * Math.PI * 3.8) * Math.cos(z * Math.PI * 3.2) * 0.045;
+        y = dir * (0.44 + cuspRipple);
+      }
+    }
+
+    pos.setXYZ(i, x * w, y * h, z * d);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Full anatomical dental arch + scalloped pink gingiva (gums) + curved hard palate.
+ * Positioned in local head coordinates so apex sits right behind the closed lips!
+ */
+function buildDentalSystem(
+  headW: number,
+  headH: number,
+  headD: number,
+  age: number,
+  quality: QualityConfig
+): {
+  upperTeeth: THREE.BufferGeometry | null;
+  lowerTeeth: THREE.BufferGeometry | null;
+  upperGums: THREE.BufferGeometry;
+  lowerGums: THREE.BufferGeometry;
+  palate: THREE.BufferGeometry;
+  cavity: THREE.BufferGeometry;
+  info: ReturnType<typeof resolveDentitionStage>;
+} {
+  const info = resolveDentitionStage(age);
+  const seg = computeAdaptiveSegments(12, 'face', quality, 8);
+
+  const archWUpper = headW * 0.146;
+  const archDUpper = headD * 0.132;
+  const archWLower = archWUpper * 0.91;
+  const archDLower = archDUpper * 0.9;
+
+  const makeArchPoint = (ang: number, rX: number, rZ: number) =>
+    new THREE.Vector3(Math.sin(ang) * rX, 0, (Math.cos(ang) - 1) * rZ);
+
+  const buildArch = (isUpper: boolean) => {
+    const rX = isUpper ? archWUpper : archWLower;
+    const rZ = isUpper ? archDUpper : archDLower;
+    const dir = isUpper ? -1 : 1;
+
+    // 1. Curved scalloped horseshoe gums (gingiva)
+    const gumPts: THREE.Vector3[] = [];
+    for (let i = 0; i <= 14; i++) {
+      const u = (i / 14) * 2 - 1;
+      const ang = u * 1.18;
+      const pt = makeArchPoint(ang, rX * 0.98, rZ * 0.98);
+      pt.y = -dir * headH * 0.011;
+      gumPts.push(pt);
+    }
+    const gumCurve = new THREE.CatmullRomCurve3(gumPts);
+    const gumGeo = createVariableTube(
+      gumCurve,
+      computeAdaptiveSegments(22, 'face', quality, 12),
+      computeAdaptiveSegments(10, 'face', quality, 6),
+      (t) => headH * THREE.MathUtils.lerp(0.017, 0.022, Math.sin(t * Math.PI)) * (1 - info.gumRecede * 0.15),
+      true
+    );
+
+    // 2. Individual anatomical teeth arranged along the parabolic arch
+    const toothParts: THREE.BufferGeometry[] = [];
+    const n = info.toothCount;
+    if (n > 0) {
+      const maxAng = n <= 2 ? 0.12 : n <= 8 ? 0.62 : n <= 10 ? 0.84 : 1.08;
+      for (let i = 0; i < n; i++) {
+        const u = n === 1 ? 0 : (i / (n - 1)) * 2 - 1; // -1..1
+        const absIdx = Math.abs((i + 0.5) - n * 0.5); // 0.5 = central incisors, increasing outward
+        let kind: 'central' | 'lateral' | 'canine' | 'premolar' | 'molar' = 'molar';
+        let wMul = 1.0;
+        let hMul = 1.0;
+        let dMul = 1.0;
+
+        if (absIdx < 1.0) {
+          kind = 'central'; wMul = isUpper ? 1.24 : 0.94; hMul = isUpper ? 1.08 : 0.94; dMul = 0.88;
+        } else if (absIdx < 2.0) {
+          kind = 'lateral'; wMul = isUpper ? 1.02 : 0.9; hMul = isUpper ? 1.0 : 0.92; dMul = 0.84;
+        } else if (absIdx < 3.0) {
+          kind = n <= 8 ? 'lateral' : 'canine'; wMul = 1.0; hMul = 1.02; dMul = 0.96;
+        } else if (absIdx < 5.0) {
+          kind = 'premolar'; wMul = 1.06; hMul = 0.92; dMul = 1.12;
+        } else {
+          kind = 'molar'; wMul = 1.26; hMul = 0.84; dMul = 1.28;
+        }
+
+        const baseW = headW * 0.034 * info.crownScale * (1 / Math.max(0.92, info.spacingMul));
+        const baseH = headH * (isUpper ? 0.031 : 0.028) * info.crownScale * (1 + info.gumRecede * 0.3);
+        const baseD = headW * 0.021 * info.crownScale;
+
+        const tGeo = createSingleToothGeometry(kind, baseW * wMul, baseH * hMul, baseD * dMul, isUpper, seg);
+        const ang = u * maxAng;
+        const p = makeArchPoint(ang, rX, rZ);
+        // Subtle natural curve of Spee + labial tilt for realistic smile sparkle
+        const speeY = Math.pow(Math.abs(u), 2) * headH * 0.004 * -dir;
+        tGeo.rotateX(isUpper ? 0.08 : -0.06);
+        tGeo.rotateY(ang * 0.92);
+        tGeo.translate(p.x, dir * baseH * 0.24 + speeY, p.z);
+        toothParts.push(tGeo);
+      }
+    }
+
+    const teeth = toothParts.length > 0 ? mergeNormalizedGeometries(toothParts) : null;
+    toothParts.forEach((g) => g.dispose());
+    return { teeth, gums: gumGeo };
+  };
+
+  const upper = buildArch(true);
+  const lower = buildArch(false);
+
+  // 3. Domed hard palate tucked strictly INSIDE the upper dental arch roof
+  const palate = new THREE.SphereGeometry(
+    archWUpper * 0.9,
+    computeAdaptiveSegments(18, 'face', quality, 10),
+    computeAdaptiveSegments(12, 'face', quality, 6),
+    0,
+    Math.PI * 2,
+    0,
+    Math.PI * 0.56
+  );
+  palate.scale(0.96, 0.3 * (headH / headW), 0.92);
+  palate.translate(0, headH * 0.012, -archDUpper * 0.92);
+
+  // 4. Deep dark oral cavity backdrop cup seated in the exact safe zone between:
+  //    - LowerTeeth front edge at max 24° jaw open (~0.275 * headD)
+  //    - Internal Neck cylinder front wall (~0.210 * headD)
+  //    Centering at archApexZ - 0.124*headD (= 0.252*headD) with shallow Z depth guarantees
+  //    ZERO coverage of lower teeth/tongue AND ZERO visible brown neck wall!
+  const cavity = new THREE.SphereGeometry(
+    archWUpper * 1.08,
+    computeAdaptiveSegments(18, 'secondary', quality, 10),
+    computeAdaptiveSegments(14, 'secondary', quality, 8),
+    0,
+    Math.PI * 2,
+    Math.PI * 0.5,
+    Math.PI * 0.5
+  );
+  cavity.rotateX(Math.PI * 0.5);
+  cavity.scale(1.04, 0.88 * (headH / headW), 0.24);
+  cavity.translate(0, -headH * 0.022, -headD * 0.118);
+
+  return {
+    upperTeeth: upper.teeth,
+    lowerTeeth: lower.teeth,
+    upperGums: upper.gums,
+    lowerGums: lower.gums,
+    palate,
+    cavity,
+    info,
+  };
+}
+
+/** Articulated anatomical tongue blade with subtle dorsal median groove */
+function buildTongueGeometry(headW: number, headH: number, headD: number, quality: QualityConfig): THREE.BufferGeometry {
+  const seg = computeAdaptiveSegments(16, 'face', quality, 10);
+  const geo = new THREE.SphereGeometry(1, seg, Math.max(8, seg - 4));
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i); // -1..1
+    let y = pos.getY(i); // -1..1
+    let z = pos.getZ(i); // -1..1
+    // Taper gently toward the tip (+Z)
+    const tipT = THREE.MathUtils.clamp((z + 1) * 0.5, 0, 1);
+    const wProfile = THREE.MathUtils.lerp(1.08, 0.58, Math.pow(tipT, 1.45));
+    const hProfile = THREE.MathUtils.lerp(1.0, 0.42, Math.pow(tipT, 1.3));
+    x *= wProfile;
+    y *= hProfile;
+    // Soft median dorsal groove along upper blade
+    if (y > 0) {
+      const groove = Math.exp(-(x * x) * 14) * 0.14 * tipT;
+      y -= groove;
+    }
+    pos.setXYZ(i, x * headW * 0.088, y * headH * 0.028, (z * 0.5 + 0.36) * headD * 0.24);
+  }
+  geo.computeVertexNormals();
+  return geo;
 }
 
 /** Layered feathered eyebrow strands hugging the sculpted supraorbital brow ridge */
@@ -1438,16 +1702,20 @@ export function buildCharacterModel(
     isFemale: morph.gender === 'female',
   });
 
+  const mouthJawPivotLocalY = mouthYLocal + headH * 0.085;
+  const mouthJawPivotLocalZ = headD * 0.015;
   const morphInfo = generateFaceMorphTargets(headGeo, {
     headWidth: headW,
     headHeight: headH,
     headDepth: headD,
     mouthY,
-    mouthZ: headD * 0.41,
+    mouthZ: headD * 0.42,
     eyeY: lm.eyeY,
     eyeX: lm.eyeX,
     browY: lm.eyeY + headH * 0.075,
     cheekY: headBaseY + headH * 0.38,
+    jawPivotY: headBaseY + mouthJawPivotLocalY,
+    jawPivotZ: mouthJawPivotLocalZ,
   });
 
   bindProceduralSkinWeights(headGeo, rig.segments, new THREE.Vector3(), ['Neck', 'Head'], 4.0);
@@ -1463,47 +1731,136 @@ export function buildCharacterModel(
   const headBone = rig.bonesByName.get('Head')!;
   const headLocalOffset = headBaseY - lm.headY;
 
-  // Soft closed vermilion lip overlays seated flush over sculpted lip mounds
-  const { upper: uLipGeo, lower: lLipGeo } = buildLipsGeometry(spec, headW, headH, headD, quality);
+  // --- INDEPENDENT ARTICULATED MOUTH: UPPER/LOWER LIPS, CORNERS, TMJ JAW PIVOT, GUMS, TEETH, PALATE, CAVITY & TONGUE ---
+  const { upper: uLipGeo, lower: lLipGeo, corner: cornerGeo, mouthHalfW, thickBase: lipThick } =
+    buildLipsGeometry(spec, headW, headH, headD, quality);
+
   const upperLip = new THREE.Mesh(uLipGeo, lipMat);
   upperLip.name = 'UpperLip';
-  upperLip.position.set(0, headLocalOffset + mouthYLocal + headH * 0.004, headD * 0.436);
+  const upperLipBaseY = headLocalOffset + mouthYLocal + lipThick * 0.38;
+  const upperLipBaseZ = headD * 0.426;
+  upperLip.position.set(0, upperLipBaseY, upperLipBaseZ);
   headBone.add(upperLip);
 
   const lowerLip = new THREE.Mesh(lLipGeo, lipMat);
   lowerLip.name = 'LowerLip';
-  lowerLip.position.set(0, headLocalOffset + mouthYLocal - headH * 0.005, headD * 0.432);
+  const lowerLipBaseY = headLocalOffset + mouthYLocal - lipThick * 0.34;
+  const lowerLipBaseZ = headD * 0.42;
+  lowerLip.position.set(0, lowerLipBaseY, lowerLipBaseZ);
   headBone.add(lowerLip);
 
-  // Oral cavity, dental arches & tongue recessed cleanly BEHIND closed lips
-  const cavityMat = new THREE.MeshStandardMaterial({ color: '#240b10', roughness: 0.94 });
-  const cavity = new THREE.Mesh(
-    new THREE.SphereGeometry(headW * 0.125, computeAdaptiveSegments(14, 'secondary', quality, 8), computeAdaptiveSegments(10, 'secondary', quality, 6)),
-    cavityMat
-  );
-  cavity.scale.set(1.12, 0.48, 0.6);
-  cavity.position.set(0, headLocalOffset + mouthYLocal - headH * 0.004, headD * 0.268);
+  const lipCornerLeft = new THREE.Mesh(cornerGeo, lipMat);
+  lipCornerLeft.name = 'LipCornerLeft';
+  lipCornerLeft.position.set(mouthHalfW * 0.94, headLocalOffset + mouthYLocal - lipThick * 0.16, headD * 0.355);
+  headBone.add(lipCornerLeft);
+
+  const lipCornerRight = new THREE.Mesh(cornerGeo, lipMat);
+  lipCornerRight.name = 'LipCornerRight';
+  lipCornerRight.position.set(-mouthHalfW * 0.94, headLocalOffset + mouthYLocal - lipThick * 0.16, headD * 0.355);
+  headBone.add(lipCornerRight);
+
+  // Full age-adaptive dental system seated directly BEHIND closed lips (zero clipping at rest, gleaming when open!)
+  const dental = buildDentalSystem(headW, headH, headD, morph.age, quality);
+  const archApexZ = headD * 0.376; // Safely behind lip back surface (~0.398), instantly visible when parted!
+  const mouthCenterY = headLocalOffset + mouthYLocal;
+
+  // Distinct realistic PBR materials for oral anatomy
+  const cavityMat = new THREE.MeshStandardMaterial({
+    color: '#0b0204',
+    roughness: 1.0,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  const palateMat = new THREE.MeshPhysicalMaterial({
+    color: '#732934',
+    roughness: 0.56,
+    metalness: 0.0,
+    clearcoat: 0.18,
+    clearcoatRoughness: 0.42,
+    side: THREE.DoubleSide,
+  });
+  const gumMat = new THREE.MeshPhysicalMaterial({
+    color: '#bc646d',
+    roughness: 0.32,
+    metalness: 0.0,
+    clearcoat: 0.42,
+    clearcoatRoughness: 0.28,
+  });
+  const enamelMat = new THREE.MeshPhysicalMaterial({
+    color: dental.info.enamelHex,
+    roughness: dental.info.enamelRough,
+    metalness: 0.0,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.16,
+  });
+  const tongueMat = new THREE.MeshPhysicalMaterial({
+    color: '#b54f5d',
+    roughness: 0.36,
+    metalness: 0.0,
+    clearcoat: 0.34,
+    clearcoatRoughness: 0.34,
+    sheen: 0.14,
+  });
+
+  // Upper fixed oral anatomy under headBone
+  const cavity = new THREE.Mesh(dental.cavity, cavityMat);
+  cavity.name = 'OralCavity';
+  cavity.position.set(0, mouthCenterY, archApexZ);
   headBone.add(cavity);
 
-  const teethMat = new THREE.MeshStandardMaterial({ color: '#ebe6dc', roughness: 0.3 });
-  const upperTeeth = new THREE.Mesh(buildDentalArchGeometry(headW, headH, 8, true), teethMat);
-  upperTeeth.position.set(0, headLocalOffset + mouthYLocal + headH * 0.006, headD * 0.268);
-  headBone.add(upperTeeth);
+  const palate = new THREE.Mesh(dental.palate, palateMat);
+  palate.name = 'Palate';
+  palate.position.set(0, mouthCenterY + headH * 0.014, archApexZ - headD * 0.01);
+  headBone.add(palate);
+
+  const upperGums = new THREE.Mesh(dental.upperGums, gumMat);
+  upperGums.name = 'UpperGums';
+  upperGums.position.set(0, mouthCenterY + headH * 0.025, archApexZ);
+  headBone.add(upperGums);
+
+  if (dental.upperTeeth) {
+    const upperTeeth = new THREE.Mesh(dental.upperTeeth, enamelMat);
+    upperTeeth.name = 'UpperTeeth';
+    upperTeeth.position.set(0, mouthCenterY + headH * 0.023, archApexZ);
+    headBone.add(upperTeeth);
+  }
+
+  // Articulated TMJ/condyle jaw pivot carrying lower gums, lower teeth & tongue smoothly downward!
+  const jawPivot = new THREE.Group();
+  jawPivot.name = 'JawPivot';
+  const jawPivotLocalY = headLocalOffset + mouthJawPivotLocalY;
+  jawPivot.position.set(0, jawPivotLocalY, mouthJawPivotLocalZ);
+  headBone.add(jawPivot);
+
+  const lowerArchRelY = mouthCenterY - headH * 0.018 - jawPivotLocalY;
+  const lowerArchRelZ = archApexZ - headD * 0.014 - mouthJawPivotLocalZ;
 
   const lowerTeethGroup = new THREE.Group();
   lowerTeethGroup.name = 'LowerTeeth';
-  lowerTeethGroup.position.set(0, headLocalOffset + mouthYLocal - headH * 0.015, headD * 0.264);
-  lowerTeethGroup.add(new THREE.Mesh(buildDentalArchGeometry(headW, headH, 8, false), teethMat));
-  headBone.add(lowerTeethGroup);
+  lowerTeethGroup.position.set(0, lowerArchRelY, lowerArchRelZ);
 
-  const tongueMat = new THREE.MeshStandardMaterial({ color: '#a84f5a', roughness: 0.52 });
-  const tongueMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(headW * 0.068, computeAdaptiveSegments(12, 'secondary', quality, 8), computeAdaptiveSegments(8, 'secondary', quality, 6)),
-    tongueMat
-  );
-  tongueMesh.scale.set(1.04, 0.3, 1.18);
-  tongueMesh.position.set(0, headLocalOffset + mouthYLocal - headH * 0.018, headD * 0.286);
-  headBone.add(tongueMesh);
+  const lowerGums = new THREE.Mesh(dental.lowerGums, gumMat);
+  lowerGums.name = 'LowerGums';
+  lowerGums.position.set(0, -headH * 0.008, 0);
+  lowerTeethGroup.add(lowerGums);
+
+  if (dental.lowerTeeth) {
+    const lowerTeethMesh = new THREE.Mesh(dental.lowerTeeth, enamelMat);
+    lowerTeethMesh.name = 'LowerTeethArch';
+    lowerTeethGroup.add(lowerTeethMesh);
+  }
+  jawPivot.add(lowerTeethGroup);
+
+  const tonguePivot = new THREE.Group();
+  tonguePivot.name = 'TonguePivot';
+  const tongueBaseY = mouthCenterY - headH * 0.024 - jawPivotLocalY;
+  const tongueBaseZ = headD * 0.2 - mouthJawPivotLocalZ;
+  tonguePivot.position.set(0, tongueBaseY, tongueBaseZ);
+
+  const tongueMesh = new THREE.Mesh(buildTongueGeometry(headW, headH, headD, quality), tongueMat);
+  tongueMesh.name = 'Tongue';
+  tonguePivot.add(tongueMesh);
+  jawPivot.add(tonguePivot);
 
   // Sculpted ears seated proud of the temporal skull plane (non-vertex-colored earSkinMat!)
   const earGeo = buildSculptedEarGeometry(headH * 0.205 * morph.earScaleMul * spec.head.earSize, quality);
@@ -1631,16 +1988,46 @@ export function buildCharacterModel(
   const skinnedMeshes: THREE.SkinnedMesh[] = [bodyMesh, headMesh, ...extremitySkinned, ...clothSkinned];
   const morphMeshes: THREE.Mesh[] = [headMesh];
 
-  headBone.userData.lowerLipBaseY = lowerLip.position.y;
-  headBone.userData.upperLipBaseY = upperLip.position.y;
+  headBone.userData.lowerLipBaseY = lowerLipBaseY;
+  headBone.userData.lowerLipBaseZ = lowerLipBaseZ;
+  headBone.userData.upperLipBaseY = upperLipBaseY;
+  headBone.userData.upperLipBaseZ = upperLipBaseZ;
+  headBone.userData.mouthHalfW = mouthHalfW;
+  headBone.userData.lipThick = lipThick;
   headBone.userData.lowerLip = lowerLip;
   headBone.userData.upperLip = upperLip;
+  headBone.userData.lipCornerLeft = lipCornerLeft;
+  headBone.userData.lipCornerRight = lipCornerRight;
+  headBone.userData.cornerBaseZ = headD * 0.355;
+  headBone.userData.jawPivot = jawPivot;
+  headBone.userData.jawPivotBaseY = jawPivotLocalY;
+  headBone.userData.jawPivotBaseZ = mouthJawPivotLocalZ;
+  headBone.userData.tonguePivot = tonguePivot;
+  headBone.userData.tongueBaseY = tongueBaseY;
+  headBone.userData.tongueBaseZ = tongueBaseZ;
   headBone.userData.lowerTeethBaseY = lowerTeethGroup.position.y;
-  headBone.userData.tongueBaseY = tongueMesh.position.y;
   headBone.userData.lidTopBaseX = baseLidX;
+  headBone.userData.lidBotBaseX = 0.22;
   headBone.userData.browLeftBaseY = eyeL.browMesh.position.y;
   headBone.userData.browRightBaseY = eyeR.browMesh.position.y;
   headBone.userData.headH = headH;
+  headBone.userData.headD = headD;
+  headBone.userData.headW = headW;
+  headBone.userData.archApexZ = archApexZ;
+  headBone.userData.dentitionStage = dental.info.stage;
+  headBone.userData.toothCountPerArch = dental.info.toothCount;
+  headBone.userData.mouthDiagnostics = {
+    jawAngleDeg: 0,
+    lipOpeningMm: 0,
+    upperTeethVisiblePct: 0,
+    lowerTeethVisiblePct: 0,
+    tongueState: 'repos',
+    activePhoneme: '—',
+    teethLipClearanceOk: true,
+    tongueTeethClearanceOk: true,
+    dentitionStage: dental.info.stage,
+    toothCountPerArch: dental.info.toothCount,
+  } as MouthDiagnosticMetrics;
 
   root.updateMatrixWorld(true);
 
@@ -1664,7 +2051,7 @@ export function buildCharacterModel(
     eyelidTopLeft: eyeL.lidTop, eyelidTopRight: eyeR.lidTop,
     eyelidBotLeft: eyeL.lidBot, eyelidBotRight: eyeR.lidBot,
     browLeft: eyeL.browMesh, browRight: eyeR.browMesh,
-    lowerTeethGroup, tongueMesh, hairGroup, clothingGroup,
+    lowerTeethGroup, tongueMesh, jawPivot, hairGroup, clothingGroup,
     skinnedMeshes, morphMeshes, landmarks: lm,
     headWidth: headW, headHeight: headH, headDepth: headD, dispose,
   };
@@ -1674,7 +2061,8 @@ export function applyFacialInfluences(
   built: BuiltCharacter,
   influences: Record<FacialTargetName, number>,
   eyeLookX = 0,
-  eyeLookY = 0
+  eyeLookY = 0,
+  articulation?: Partial<Omit<LipSyncArticulation, 'visemes'>>
 ): void {
   const dict = built.headMesh.morphTargetDictionary;
   const inf = built.headMesh.morphTargetInfluences;
@@ -1687,60 +2075,200 @@ export function applyFacialInfluences(
 
   const headBone = built.rig.bonesByName.get('Head')!;
   const headH = (headBone.userData.headH as number) || 0.22;
+  const headD = (headBone.userData.headD as number) || 0.19;
+  const mouthHalfW = (headBone.userData.mouthHalfW as number) || 0.026;
+  const archApexZ = (headBone.userData.archApexZ as number) || headD * 0.376;
 
-  const jawSum = THREE.MathUtils.clamp(
+  // Derived jaw opening combining morph weights + explicit phonetic articulation
+  const lipPress = THREE.MathUtils.clamp(
+    articulation?.lipPress ??
+      Math.max(influences.viseme_M ?? 0, influences.viseme_P ?? 0, influences.viseme_B ?? 0),
+    0, 1
+  );
+  const derivedJaw = THREE.MathUtils.clamp(
     (influences.jawOpen ?? 0) +
-      (influences.mouthOpen ?? 0) * 0.72 +
-      (influences.viseme_A ?? 0) * 0.88 +
+      (influences.mouthOpen ?? 0) * 0.68 +
+      (influences.viseme_A ?? 0) * 0.9 +
       (influences.viseme_O ?? 0) * 0.72 +
-      (influences.viseme_E ?? 0) * 0.42 +
-      (influences.viseme_I ?? 0) * 0.2 +
-      (influences.viseme_U ?? 0) * 0.26,
-    0, 1.1
+      (influences.viseme_E ?? 0) * 0.44 +
+      (influences.viseme_I ?? 0) * 0.22 +
+      (influences.viseme_U ?? 0) * 0.28 +
+      (influences.viseme_V ?? 0) * 0.12,
+    0, 1.0
   );
+  const rawJaw = articulation?.jawOpen !== undefined
+    ? THREE.MathUtils.lerp(derivedJaw, articulation.jawOpen, 0.65)
+    : derivedJaw;
+  // Bilabial closure cleanly seals jaw shut for M/P/B
+  const jawSum = THREE.MathUtils.clamp(rawJaw * (1 - lipPress * 0.88), 0, 1.0);
+
   const spread = THREE.MathUtils.clamp(
-    (influences.mouthSmile ?? 0) * 0.22 +
-      (influences.mouthWide ?? 0) * 0.28 +
-      (influences.viseme_I ?? 0) * 0.24 -
-      (influences.mouthPucker ?? 0) * 0.34 -
-      (influences.viseme_U ?? 0) * 0.38 -
-      (influences.viseme_O ?? 0) * 0.24,
-    -0.45, 0.45
+    articulation?.lipSpread !== undefined
+      ? articulation.lipSpread * 0.34
+      : (influences.mouthSmile ?? 0) * 0.26 +
+        (influences.mouthWide ?? 0) * 0.3 +
+        (influences.viseme_I ?? 0) * 0.26 +
+        (influences.viseme_E ?? 0) * 0.14 -
+        (influences.mouthPucker ?? 0) * 0.36 -
+        (influences.viseme_U ?? 0) * 0.4 -
+        (influences.viseme_O ?? 0) * 0.26,
+    -0.44, 0.42
   );
 
+  const upperLipLift = THREE.MathUtils.clamp(
+    (articulation?.upperLipLift ?? 0) * 0.75 +
+      (influences.mouthSmile ?? 0) * 0.62 +
+      (influences.mouthOpen ?? 0) * 0.32 +
+      (influences.viseme_F ?? 0) * 0.48 +
+      (influences.viseme_V ?? 0) * 0.44 +
+      jawSum * 0.45,
+    0, 1.0
+  ) * (1 - lipPress * 0.9);
+
+  const lowerLipTuck = THREE.MathUtils.clamp(
+    articulation?.lowerLipTuck ?? Math.max(influences.viseme_F ?? 0, influences.viseme_V ?? 0),
+    0, 1.0
+  );
+
+  const pucker = THREE.MathUtils.clamp(
+    (influences.mouthPucker ?? 0) * 0.9 +
+      (influences.viseme_U ?? 0) * 0.75 +
+      (influences.viseme_O ?? 0) * 0.48 +
+      Math.max(0, -spread * 1.4),
+    0, 1.0
+  );
+
+  // Rotate articulated TMJ JawPivot (carries lower gums, lower teeth & tongue!)
+  const jawAngleRad = jawSum * 0.42; // 0° .. ~24° realistic opening
+  const jawPivot = headBone.userData.jawPivot as THREE.Group | undefined;
+  const jawPivotBaseZ = (headBone.userData.jawPivotBaseZ as number) ?? headD * 0.015;
+  if (jawPivot) {
+    jawPivot.rotation.x = jawAngleRad;
+    jawPivot.position.z = jawPivotBaseZ - jawSum * headD * 0.012;
+  }
+  const jawBone = built.rig.bonesByName.get('Jaw');
+  if (jawBone) jawBone.rotation.x = jawAngleRad;
+
+  // Move independent UpperLip, LowerLip, and flexible LipCornerLeft/Right
   const lowerLip = headBone.userData.lowerLip as THREE.Mesh | undefined;
   const upperLip = headBone.userData.upperLip as THREE.Mesh | undefined;
+  const cLeft = headBone.userData.lipCornerLeft as THREE.Mesh | undefined;
+  const cRight = headBone.userData.lipCornerRight as THREE.Mesh | undefined;
+
+  let upperYNow = 0;
+  let lowerYNow = 0;
+  let upperZNow = archApexZ + 0.02;
+  let lowerZNow = archApexZ + 0.02;
+
   if (lowerLip && upperLip) {
-    const lBase = headBone.userData.lowerLipBaseY as number;
-    const uBase = headBone.userData.upperLipBaseY as number;
-    lowerLip.position.y = lBase - jawSum * headH * 0.088 + (influences.viseme_F ?? 0) * headH * 0.018;
-    upperLip.position.y = uBase + jawSum * headH * 0.016;
-    lowerLip.scale.set(1 + spread, 1 + (influences.viseme_O ?? 0) * 0.25, 1 + (influences.mouthPucker ?? 0) * 0.35);
-    upperLip.scale.set(1 + spread, 1, 1 + (influences.mouthPucker ?? 0) * 0.35);
-    const smileRot = (influences.mouthSmile ?? 0) * 0.14 - (influences.mouthFrown ?? 0) * 0.16;
-    upperLip.rotation.x = -smileRot;
-    lowerLip.rotation.x = smileRot;
+    const uBaseY = headBone.userData.upperLipBaseY as number;
+    const uBaseZ = headBone.userData.upperLipBaseZ as number;
+    const lBaseY = headBone.userData.lowerLipBaseY as number;
+    const lBaseZ = headBone.userData.lowerLipBaseZ as number;
+    const smileAmt = (influences.mouthSmile ?? 0) - (influences.mouthFrown ?? 0);
+
+    // Upper lip lifts smoothly to expose upper incisors cleanly
+    upperYNow = uBaseY + upperLipLift * headH * 0.036 - lipPress * headH * 0.008;
+    upperZNow = uBaseZ + pucker * headD * 0.036 - upperLipLift * headD * 0.008;
+    upperLip.position.set(0, upperYNow, upperZNow);
+
+    // Lower lip tracks jaw hinge arc + labiodental tuck (F/V) + bilabial seal (M/P/B)
+    const jawDropY = Math.sin(jawAngleRad) * headD * 0.34;
+    const jawPullZ = (1 - Math.cos(jawAngleRad)) * headD * 0.14;
+    lowerYNow =
+      lBaseY -
+      jawDropY * 0.84 -
+      jawSum * headH * 0.028 +
+      lowerLipTuck * headH * 0.028 +
+      lipPress * headH * 0.008;
+    lowerZNow =
+      lBaseZ -
+      jawPullZ * 0.65 -
+      lowerLipTuck * headD * 0.034 +
+      pucker * headD * 0.038;
+    lowerLip.position.set(0, lowerYNow, lowerZNow);
+
+    upperLip.scale.set(1 + spread * 0.62, 1 + lipPress * 0.16, 1 + pucker * 0.38);
+    lowerLip.scale.set(1 + spread * 0.62, 1 + (influences.viseme_O ?? 0) * 0.2 + lipPress * 0.16, 1 + pucker * 0.38);
+    upperLip.rotation.x = -smileAmt * 0.16 - upperLipLift * 0.18;
+    lowerLip.rotation.x = smileAmt * 0.14 + jawSum * 0.24 - lowerLipTuck * 0.2;
+
+    if (cLeft && cRight) {
+      const cBaseZ = (headBone.userData.cornerBaseZ as number) ?? headD * 0.355;
+      const cornerX = mouthHalfW * (0.94 + spread * 0.56);
+      const cornerY = (upperYNow + lowerYNow) * 0.5 + smileAmt * headH * 0.022;
+      const cornerZ = cBaseZ + pucker * headD * 0.026 - jawPullZ * 0.45 - Math.max(0, smileAmt) * headD * 0.012;
+      cLeft.position.set(cornerX, cornerY, cornerZ);
+      cRight.position.set(-cornerX, cornerY, cornerZ);
+      const stretchY = 1 + jawSum * 0.48;
+      cLeft.scale.set(0.86, stretchY, 0.78);
+      cRight.scale.set(0.86, stretchY, 0.78);
+    }
   }
 
-  built.lowerTeethGroup.position.y = (headBone.userData.lowerTeethBaseY as number) - jawSum * headH * 0.072;
-  built.tongueMesh.position.y = (headBone.userData.tongueBaseY as number) - jawSum * headH * 0.055;
+  // Articulated tongue inside lower arch (stays strictly clear of teeth!)
+  const tonguePivot = headBone.userData.tonguePivot as THREE.Group | undefined;
+  const tongueLift = THREE.MathUtils.clamp(
+    articulation?.tongueLift ?? ((influences.viseme_I ?? 0) * 0.28 + (influences.viseme_E ?? 0) * 0.14),
+    0, 1.0
+  );
+  const tongueProtrude = THREE.MathUtils.clamp(articulation?.tongueProtrude ?? 0, 0, 0.6);
+  if (tonguePivot) {
+    const tBaseY = (headBone.userData.tongueBaseY as number) ?? 0;
+    const tBaseZ = (headBone.userData.tongueBaseZ as number) ?? 0;
+    tonguePivot.position.y = tBaseY + tongueLift * headH * 0.024 - jawSum * headH * 0.008;
+    // Strict forward clamp so tongue tip never clips through lower teeth arch!
+    const safeProtrude = Math.min(tongueProtrude, 0.42);
+    tonguePivot.position.z = tBaseZ + safeProtrude * headD * 0.055;
+    tonguePivot.rotation.x = -tongueLift * 0.36 + jawSum * 0.08;
+  }
 
-  const jawBone = built.rig.bonesByName.get('Jaw');
-  if (jawBone) jawBone.rotation.x = jawSum * 0.34;
-
+  // Coordinated eyelids (blink + warm smile squint + anger tension)
   const baseLidX = (headBone.userData.lidTopBaseX as number) ?? -0.34;
-  built.eyelidTopLeft.rotation.x = THREE.MathUtils.lerp(baseLidX, 0.18, influences.eyeBlinkLeft ?? 0);
-  built.eyelidTopRight.rotation.x = THREE.MathUtils.lerp(baseLidX, 0.18, influences.eyeBlinkRight ?? 0);
+  const baseLidBotX = (headBone.userData.lidBotBaseX as number) ?? 0.22;
+  const smileSquint = (influences.mouthSmile ?? 0) * 0.14;
+  built.eyelidTopLeft.rotation.x = THREE.MathUtils.lerp(baseLidX, 0.18, influences.eyeBlinkLeft ?? 0) + (influences.browFurrow ?? 0) * 0.06;
+  built.eyelidTopRight.rotation.x = THREE.MathUtils.lerp(baseLidX, 0.18, influences.eyeBlinkRight ?? 0) + (influences.browFurrow ?? 0) * 0.06;
+  built.eyelidBotLeft.rotation.x = baseLidBotX - smileSquint - (influences.browFurrow ?? 0) * 0.06;
+  built.eyelidBotRight.rotation.x = baseLidBotX - smileSquint - (influences.browFurrow ?? 0) * 0.06;
 
-  const browLift = ((influences.browUp ?? 0) - (influences.browFurrow ?? 0) * 0.72) * headH * 0.034;
-  const browTilt = (influences.browFurrow ?? 0) * 0.18 - (influences.browUp ?? 0) * 0.08;
+  // Expressive eyebrows
+  const browLift = ((influences.browUp ?? 0) - (influences.browFurrow ?? 0) * 0.72) * headH * 0.036;
+  const browTilt = (influences.browFurrow ?? 0) * 0.2 - (influences.browUp ?? 0) * 0.09;
   built.browLeft.position.y = ((headBone.userData.browLeftBaseY as number) ?? 0) + browLift;
   built.browRight.position.y = ((headBone.userData.browRightBaseY as number) ?? 0) + browLift;
   built.browLeft.rotation.z = -browTilt;
   built.browRight.rotation.z = browTilt;
 
+  // Eye gaze
   built.eyeLeftGroup.rotation.y = eyeLookX * 0.28;
   built.eyeRightGroup.rotation.y = eyeLookX * 0.28;
   built.eyeLeftGroup.rotation.x = -eyeLookY * 0.2;
   built.eyeRightGroup.rotation.x = -eyeLookY * 0.2;
+
+  // Live mouth diagnostics for RigFacePanel & offline verification
+  const lipOpeningMm = Math.max(0, (upperYNow - lowerYNow - headH * 0.022) * 1000);
+  const teethLipClearanceOk = upperZNow > archApexZ + headD * 0.01 && lowerZNow > archApexZ - headD * 0.015;
+  const tongueTeethClearanceOk = tongueProtrude <= 0.45;
+  const upperTeethVisiblePct = Math.round(
+    THREE.MathUtils.clamp((upperLipLift * 0.75 + jawSum * 0.55) * (1 - lipPress) * 100, 0, 100)
+  );
+  const lowerTeethVisiblePct = Math.round(
+    THREE.MathUtils.clamp((jawSum * 0.9 - lowerLipTuck * 0.65) * (1 - lipPress) * 100, 0, 100)
+  );
+  const tongueState: MouthDiagnosticMetrics['tongueState'] =
+    tongueLift > 0.35 ? 'élevée' : tongueProtrude > 0.2 ? 'avant' : jawSum > 0.55 ? 'basse' : 'repos';
+
+  headBone.userData.mouthDiagnostics = {
+    jawAngleDeg: Number(THREE.MathUtils.radToDeg(jawAngleRad).toFixed(1)),
+    lipOpeningMm: Number(lipOpeningMm.toFixed(1)),
+    upperTeethVisiblePct,
+    lowerTeethVisiblePct,
+    tongueState,
+    activePhoneme: articulation?.phoneme ?? '—',
+    teethLipClearanceOk,
+    tongueTeethClearanceOk,
+    dentitionStage: (headBone.userData.dentitionStage as MouthDiagnosticMetrics['dentitionStage']) ?? 'adult_full',
+    toothCountPerArch: (headBone.userData.toothCountPerArch as number) ?? 14,
+  } as MouthDiagnosticMetrics;
 }

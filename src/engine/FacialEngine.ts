@@ -96,10 +96,18 @@ export function generateFaceMorphTargets(
 
         const openJaw = (amount: number) => {
           const lower = jawMask * jawFront;
-          dy -= h * 0.088 * amount * lower;
-          dz -= bounds.headDepth * 0.042 * amount * lower;
-          // Slightly lift upper lip center for clearer cavity
-          dy += h * 0.02 * amount * mouthInfluence * upperLipMask;
+          dy -= h * 0.082 * amount * lower;
+          dz -= bounds.headDepth * 0.044 * amount * lower;
+          // Lift upper lip cleanly & retract inner oral seam back behind the teeth/cavity
+          dy += h * 0.028 * amount * mouthInfluence * upperLipMask;
+          const slitX = falloff(Math.abs(bx) / (w * 0.19), 1.0);
+          const slitY = falloff(Math.abs(by - mY) / (h * 0.038), 1.0);
+          const slitFront = bz > mZ * 0.55 ? 1 : 0;
+          const slitMask = slitX * slitY * slitFront;
+          if (slitMask > 0.01) {
+            dz -= bounds.headDepth * 0.125 * amount * slitMask;
+            dy += (by >= mY ? 1 : -1) * h * 0.028 * amount * slitMask;
+          }
         };
 
         switch (name) {

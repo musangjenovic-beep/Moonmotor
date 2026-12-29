@@ -17,6 +17,7 @@ export type HairStyle =
   | 'dreadlocks';
 
 export type BodyBuild = 'slim' | 'average' | 'athletic' | 'curvy' | 'broad';
+export type BodyGender = 'male' | 'female' | 'neutral';
 export type TopStyle = 'none' | 'tshirt' | 'sweater' | 'jacket';
 export type BottomStyle = 'none' | 'pants' | 'shorts';
 export type ShoeStyle = 'none' | 'sneakers' | 'boots' | 'loafers';
@@ -125,6 +126,7 @@ export interface HairParams {
 }
 
 export interface BodyParams {
+  gender?: BodyGender;   // anatomical sexual dimorphism (defaults to 'male' for human presets if omitted)
   height: number;        // 1.15 .. 2.05 (meters)
   build: BodyBuild;
   shoulderWidth: number; // 0.8 .. 1.25

@@ -21,6 +21,13 @@ import {
 } from './GeometryEngine';
 import type { MaterialEngine } from './MaterialEngine';
 import {
+  DEFAULT_QUALITY_CONFIG,
+  computeAdaptiveResolution,
+  computeAdaptiveSegments,
+  computeAdaptiveSmoothIterations,
+  type QualityConfig,
+} from './QualityProfile';
+import {
   bindProceduralSkinWeights,
   type HumanoidLandmarks,
   type RigBuildResult,
@@ -34,7 +41,8 @@ export function buildClothingParts(
   lm: HumanoidLandmarks,
   rig: RigBuildResult,
   matEngine: MaterialEngine,
-  bodySdf: BodySdfFn
+  bodySdf: BodySdfFn,
+  quality: QualityConfig = DEFAULT_QUALITY_CONFIG
 ): { group: THREE.Group; skinned: THREE.SkinnedMesh[] } {
   const group = new THREE.Group();
   group.name = 'ClothingGroup';
@@ -72,6 +80,7 @@ export function buildClothingParts(
     const topMat = matEngine.createMaterial(c.top.material, c.top.color, {
       normalScale: isSweater ? 0.32 : 0.22,
       roughness: isSweater ? 0.96 : 0.92,
+      textureSize: quality.textureSize,
     });
     const trimColor = isSweater
       ? c.top.secondaryColor
@@ -79,13 +88,14 @@ export function buildClothingParts(
     const trimMat = matEngine.createMaterial(isSweater ? 'knit' : c.top.material, trimColor, {
       normalScale: isSweater ? 0.4 : 0.26,
       roughness: 0.96,
+      textureSize: quality.textureSize,
     });
 
     const hemY = lm.hipsY + H * (isJacket ? -0.022 : isSweater ? 0.006 : 0.014);
-    const neckCutY = lm.shoulderY + H * (isJacket ? 0.038 : isSweater ? 0.042 : 0.032);
+    const neckCutY = lm.shoulderY + H * (isJacket ? 0.036 : isSweater ? 0.038 : 0.034);
     const slFrac = isSweater || isJacket ? Math.max(0.89, c.top.sleeveLength) : Math.min(0.45, Math.max(0.32, c.top.sleeveLength));
 
-    const shPt = new THREE.Vector3(lm.shoulderX * 0.92, lm.shoulderY - H * 0.006, -H * 0.004);
+    const shPt = new THREE.Vector3(lm.shoulderX * 0.94, lm.shoulderY - H * 0.012, -H * 0.004);
     const wrPt = new THREE.Vector3(lm.wristX, lm.wristY, H * 0.005);
     const armVec = wrPt.clone().sub(shPt);
     const armLen = armVec.length();
@@ -149,18 +159,19 @@ export function buildClothingParts(
         ax, y, z,
         0, lm.shoulderY + H * 0.012, H * 0.008,
         0, lm.shoulderY + H * 0.14, H * 0.01,
-        H * (isJacket ? 0.044 : 0.041),
-        H * 0.056
+        H * (isJacket ? 0.042 : 0.038),
+        H * 0.052
       );
       d = smax(d, -neckCut, H * 0.005);
 
-      // Clean arm-axis sleeve clipping (strictly along arm tube — NEVER slices ribcage or armpits!)
+      // Clean arm-axis sleeve clipping STRICTLY outside the lateral ribcage (fixes chest/armpit cutout holes!)
       const px = ax - shPt.x;
       const py = y - shPt.y;
       const pz = z - shPt.z;
       const along = px * armDir.x + py * armDir.y + pz * armDir.z;
       const radial = Math.hypot(px - armDir.x * along, py - armDir.y * along, pz - armDir.z * along);
-      if (ax > lm.shoulderX * 0.84 && radial < H * 0.078 && along > armStopDist - H * 0.025) {
+      const outerArmMask = ax > lm.shoulderX * 0.95 + Math.max(0, along) * armDir.x * 0.35;
+      if (outerArmMask && along > H * 0.04 && radial < H * 0.056 && along > armStopDist - H * 0.025) {
         d = smax(d, along - armStopDist, H * 0.005);
       }
 
@@ -180,34 +191,64 @@ export function buildClothingParts(
 
     const maxTopX = Math.max(lm.shoulderX + H * 0.095, lm.wristX + H * 0.048);
     const minTopY = Math.min(hemY - H * 0.02, shPt.y + armDir.y * armStopDist - H * 0.04);
+    const topMin: [number, number, number] = [-maxTopX, minTopY, -H * 0.16];
+    const topMax: [number, number, number] = [maxTopX, neckCutY + H * 0.025, H * 0.17];
+    const topComplexity = isJacket ? 1.12 : isSweater ? 1.05 : 0.92;
     const topGeo = extractSurfaceNetsSDF(topSdf, {
-      min: [-maxTopX, minTopY, -H * 0.16],
-      max: [maxTopX, neckCutY + H * 0.025, H * 0.17],
-      resolution: [44, 46, 24],
+      min: topMin,
+      max: topMax,
+      resolution: computeAdaptiveResolution({
+        boundsSize: [topMax[0] - topMin[0], topMax[1] - topMin[1], topMax[2] - topMin[2]],
+        baseResolution: [44, 46, 24],
+        complexity: topComplexity,
+        region: 'clothing',
+        config: quality,
+        minAxis: 14,
+        maxAxis: 60,
+        aspectBlend: 0.16,
+      }),
       mirrorX: true,
-      smoothIterations: 3,
+      smoothIterations: computeAdaptiveSmoothIterations(3, quality),
       uvMode: 'cylindrical',
     });
     // Crisp armpit-safe skinning sharpness prevents bat-wing webbing when arms raise!
     skinMesh('TopGarment', topGeo, topMat, topBones, 4.8);
 
-    // Ribbed fitted crew collar trim band on sweater / tshirt
+    // Ribbed fitted crew collar trim band anchored flush to TopGarment neckline (zero floating gap!)
     if (isSweater || isTshirt) {
+      const collarCutR = H * (isSweater ? 0.036 : 0.037);
       const collarSdf = (ax: number, y: number, z: number) => {
-        const rib = Math.sin(Math.atan2(ax, z) * 24) * H * (isSweater ? 0.0006 : 0.0002);
-        let d = bodySdf(ax, y, z) - (baseThick + H * (isSweater ? 0.003 : 0.0018) + rib);
-        d = smax(d, (neckCutY - H * (isSweater ? 0.02 : 0.014)) - y, H * 0.003);
-        d = smax(d, y - (neckCutY + H * (isSweater ? 0.01 : 0.005)), H * 0.003);
-        const radCut = Math.hypot(ax, z + H * 0.006) - H * 0.068;
-        d = smax(d, radCut, H * 0.005);
+        const rib = Math.sin(Math.atan2(ax, z) * 24) * H * (isSweater ? 0.0004 : 0.00016);
+        let d = bodySdf(ax, y, z) - (baseThick + H * (isSweater ? 0.0022 : 0.0014) + rib);
+        const cCut = sdRoundCone(
+          ax, y, z,
+          0, lm.shoulderY + H * 0.012, H * 0.008,
+          0, lm.shoulderY + H * 0.14, H * 0.01,
+          collarCutR,
+          H * 0.05
+        );
+        d = smax(d, -cCut, H * 0.004);
+        d = smax(d, (neckCutY - H * 0.022) - y, H * 0.003);
+        d = smax(d, y - (neckCutY + H * 0.002), H * 0.003);
         return d;
       };
+      const collarMin: [number, number, number] = [-H * 0.088, neckCutY - H * 0.028, -H * 0.088];
+      const collarMax: [number, number, number] = [H * 0.088, neckCutY + H * 0.012, H * 0.088];
       const collarGeo = extractSurfaceNetsSDF(collarSdf, {
-        min: [-H * 0.088, neckCutY - H * 0.028, -H * 0.088],
-        max: [H * 0.088, neckCutY + H * 0.02, H * 0.088],
-        resolution: [26, 12, 24],
+        min: collarMin,
+        max: collarMax,
+        resolution: computeAdaptiveResolution({
+          boundsSize: [collarMax[0] - collarMin[0], collarMax[1] - collarMin[1], collarMax[2] - collarMin[2]],
+          baseResolution: [26, 12, 24],
+          complexity: isSweater ? 1.0 : 0.85,
+          region: 'secondary',
+          config: quality,
+          minAxis: 8,
+          maxAxis: 34,
+          aspectBlend: 0.15,
+        }),
         mirrorX: true,
-        smoothIterations: 2,
+        smoothIterations: computeAdaptiveSmoothIterations(2, quality),
         uvMode: 'cylindrical',
       });
       skinMesh('TopCollar', collarGeo, trimMat, ['Spine2', 'Neck'], 4.2);
@@ -223,12 +264,23 @@ export function buildClothingParts(
         d = smax(d, ax - lm.shoulderX * 0.72, H * 0.006);
         return d;
       };
+      const hemMin: [number, number, number] = [-lm.shoulderX * 0.8, hemY - H * 0.014, -H * 0.14];
+      const hemMax: [number, number, number] = [lm.shoulderX * 0.8, hemY + H * 0.036, H * 0.14];
       const hemGeo = extractSurfaceNetsSDF(hemBandSdf, {
-        min: [-lm.shoulderX * 0.8, hemY - H * 0.014, -H * 0.14],
-        max: [lm.shoulderX * 0.8, hemY + H * 0.036, H * 0.14],
-        resolution: [30, 10, 22],
+        min: hemMin,
+        max: hemMax,
+        resolution: computeAdaptiveResolution({
+          boundsSize: [hemMax[0] - hemMin[0], hemMax[1] - hemMin[1], hemMax[2] - hemMin[2]],
+          baseResolution: [30, 10, 22],
+          complexity: 0.9,
+          region: 'secondary',
+          config: quality,
+          minAxis: 8,
+          maxAxis: 36,
+          aspectBlend: 0.15,
+        }),
         mirrorX: true,
-        smoothIterations: 2,
+        smoothIterations: computeAdaptiveSmoothIterations(2, quality),
         uvMode: 'cylindrical',
       });
       skinMesh('TopHemBand', hemGeo, trimMat, ['Hips', 'Spine'], 4.4);
@@ -252,11 +304,22 @@ export function buildClothingParts(
         };
         const pad = H * 0.055;
         const cx = cuffPt.x * side;
+        const cuffMin: [number, number, number] = [cx - pad, cuffPt.y - pad * 0.9, cuffPt.z - pad * 0.9];
+        const cuffMax: [number, number, number] = [cx + pad, cuffPt.y + pad, cuffPt.z + pad * 0.9];
         const cuffGeo = extractSurfaceNetsSDF(cuffSdf, {
-          min: [cx - pad, cuffPt.y - pad * 0.9, cuffPt.z - pad * 0.9],
-          max: [cx + pad, cuffPt.y + pad, cuffPt.z + pad * 0.9],
-          resolution: [16, 16, 16],
-          smoothIterations: 2,
+          min: cuffMin,
+          max: cuffMax,
+          resolution: computeAdaptiveResolution({
+            boundsSize: [cuffMax[0] - cuffMin[0], cuffMax[1] - cuffMin[1], cuffMax[2] - cuffMin[2]],
+            baseResolution: [16, 16, 16],
+            complexity: 0.95,
+            region: 'secondary',
+            config: quality,
+            minAxis: 10,
+            maxAxis: 24,
+            aspectBlend: 0.2,
+          }),
+          smoothIterations: computeAdaptiveSmoothIterations(2, quality),
           uvMode: 'cylindrical',
         });
         skinMesh(`${prefix}TopCuff`, cuffGeo, trimMat, [`${prefix}ForeArm`], 4.8);
@@ -265,7 +328,9 @@ export function buildClothingParts(
 
     // Inner fitted tee & tailored lapels/zipper for Jacket
     if (isJacket) {
-      const innerMat = matEngine.createMaterial('fabric', c.top.secondaryColor);
+      const innerMat = matEngine.createMaterial('fabric', c.top.secondaryColor, {
+        textureSize: quality.textureSize,
+      });
       const innerThick = H * 0.0062;
       const innerSdf = (ax: number, y: number, z: number) => {
         let d = bodySdf(ax, y, z) - innerThick;
@@ -275,12 +340,23 @@ export function buildClothingParts(
         d = smax(d, -z, H * 0.008);
         return d;
       };
+      const innerMin: [number, number, number] = [-H * 0.088, hemY, 0];
+      const innerMax: [number, number, number] = [H * 0.088, lm.shoulderY + H * 0.052, H * 0.16];
       const innerGeo = extractSurfaceNetsSDF(innerSdf, {
-        min: [-H * 0.088, hemY, 0],
-        max: [H * 0.088, lm.shoulderY + H * 0.052, H * 0.16],
-        resolution: [18, 28, 16],
+        min: innerMin,
+        max: innerMax,
+        resolution: computeAdaptiveResolution({
+          boundsSize: [innerMax[0] - innerMin[0], innerMax[1] - innerMin[1], innerMax[2] - innerMin[2]],
+          baseResolution: [18, 28, 16],
+          complexity: 0.85,
+          region: 'secondary',
+          config: quality,
+          minAxis: 10,
+          maxAxis: 34,
+          aspectBlend: 0.18,
+        }),
         mirrorX: true,
-        smoothIterations: 2,
+        smoothIterations: computeAdaptiveSmoothIterations(2, quality),
         uvMode: 'cylindrical',
       });
       skinMesh('JacketInnerTee', innerGeo, innerMat, ['Spine', 'Spine1', 'Spine2', 'Neck'], 4.2);
@@ -294,17 +370,32 @@ export function buildClothingParts(
         d = smax(d, distFromEdge, H * 0.004);
         return d;
       };
+      const lapelMin: [number, number, number] = [-H * 0.082, lm.spine1Y + H * 0.01, H * 0.02];
+      const lapelMax: [number, number, number] = [H * 0.082, neckCutY + H * 0.025, H * 0.16];
       const lapelGeo = extractSurfaceNetsSDF(lapelSdf, {
-        min: [-H * 0.082, lm.spine1Y + H * 0.01, H * 0.02],
-        max: [H * 0.082, neckCutY + H * 0.025, H * 0.16],
-        resolution: [20, 22, 14],
+        min: lapelMin,
+        max: lapelMax,
+        resolution: computeAdaptiveResolution({
+          boundsSize: [lapelMax[0] - lapelMin[0], lapelMax[1] - lapelMin[1], lapelMax[2] - lapelMin[2]],
+          baseResolution: [20, 22, 14],
+          complexity: 1.0,
+          region: 'clothing',
+          config: quality,
+          minAxis: 10,
+          maxAxis: 32,
+          aspectBlend: 0.18,
+        }),
         mirrorX: true,
-        smoothIterations: 2,
+        smoothIterations: computeAdaptiveSmoothIterations(2, quality),
         uvMode: 'cylindrical',
       });
       skinMesh('JacketLapels', lapelGeo, trimMat, ['Spine1', 'Spine2', 'Neck'], 4.2);
 
-      const zipMat = matEngine.createMaterial('metal', '#cbd5e1', { roughness: 0.22, metalness: 0.94 });
+      const zipMat = matEngine.createMaterial('metal', '#cbd5e1', {
+        roughness: 0.22,
+        metalness: 0.94,
+        textureSize: quality.textureSize,
+      });
       const zipGeo = new THREE.BoxGeometry(H * 0.005, H * 0.22, H * 0.005);
       zipGeo.translate(H * 0.034, (lm.spine2Y + hemY) * 0.5 + H * 0.055, H * 0.088);
       skinMesh('JacketZip', zipGeo, zipMat, ['Spine', 'Spine1', 'Spine2'], 4.2);
@@ -314,53 +405,64 @@ export function buildClothingParts(
   /* ---------------- 2. BOTTOM GARMENT (TAILORED TAPERED FIT) ---------------- */
   if (c.bottom.style !== 'none') {
     const isShorts = c.bottom.style === 'shorts';
-    const fitEase = (c.bottom.fit ?? 0.5) * H * 0.0048;
-    const botThick = H * (isShorts ? 0.0085 : 0.009) + fitEase;
+    const fitEase = (c.bottom.fit ?? 0.5) * H * 0.0034;
+    const botThick = H * (isShorts ? 0.0058 : 0.0074) + fitEase;
 
     const botMat = matEngine.createMaterial(c.bottom.material, c.bottom.color, {
       normalScale: c.bottom.material === 'denim' ? 0.32 : 0.22,
       roughness: 0.92,
+      textureSize: quality.textureSize,
     });
     const stitchMat = matEngine.createMaterial(
       c.bottom.material,
       `#${new THREE.Color(c.bottom.color).multiplyScalar(0.82).getHexString()}`,
-      { normalScale: 0.26, roughness: 0.94 }
+      { normalScale: 0.26, roughness: 0.94, textureSize: quality.textureSize }
     );
 
-    const waistY = lm.hipsY + H * 0.04;
+    const waistY = lm.hipsY + H * 0.036;
     const legBottomY = isShorts
-      ? THREE.MathUtils.lerp(lm.hipsY - H * 0.045, lm.kneeY + H * 0.015, c.bottom.length)
+      ? THREE.MathUtils.lerp(lm.hipsY - H * 0.052, lm.kneeY + H * 0.015, c.bottom.length)
       : lm.ankleY + H * 0.022;
 
     const maxBotX = lm.hipX * 1.98 + H * 0.045;
     const armExclude = (ax: number, y: number, z: number) =>
-      sdRoundCone(ax, y, z, lm.elbowX, lm.elbowY, -H * 0.005, lm.wristX, lm.wristY, H * 0.005, H * 0.058, H * 0.048);
+      sdRoundCone(ax, y, z, lm.elbowX, lm.elbowY, -H * 0.005, lm.wristX, lm.wristY, H * 0.005, H * 0.056, H * 0.046);
 
     const botSdf = (ax: number, y: number, z: number): number => {
       const raw = bodySdf(ax, y, z);
-      // Slight gentle trouser ease around ankle without ballooning thighs/calves
       const legEase = !isShorts && y < lm.kneeY
-        ? Math.max(0, 1 - (y - legBottomY) / (lm.kneeY - legBottomY)) * H * 0.0032
+        ? Math.max(0, 1 - (y - legBottomY) / (lm.kneeY - legBottomY)) * H * 0.0028
         : 0;
       const theta = Math.atan2(ax - lm.hipX, z);
-      const legFold = Math.sin(theta * 3.0 + y * 5.0) * H * 0.0007;
+      const legFold = Math.sin(theta * 3.0 + y * 5.0) * H * 0.0005;
 
       let d = raw - (botThick + legEase + legFold);
-      const crotchBridge = sdEllipsoid(ax, y, z, 0, lm.hipsY - H * 0.05, -H * 0.005, lm.hipX * 1.08, H * 0.044, H * 0.082);
-      d = smin(d, crotchBridge, H * 0.02);
+      const crotchBridge = sdEllipsoid(ax, y, z, 0, lm.hipsY - H * 0.046, -H * 0.006, lm.hipX * 0.92, H * 0.038, H * 0.07);
+      d = smin(d, crotchBridge, H * 0.016);
       d = smax(d, -armExclude(ax, y, z), H * 0.004);
       d = smax(d, ax - maxBotX * 0.94, H * 0.008);
-      d = smax(d, y - waistY, H * 0.005);
+      d = smax(d, y - waistY, H * 0.009);
       d = smax(d, legBottomY - y, H * 0.006);
       return d;
     };
 
+    const botMin: [number, number, number] = [-maxBotX, legBottomY - H * 0.02, -H * 0.16];
+    const botMax: [number, number, number] = [maxBotX, waistY + H * 0.02, H * 0.15];
     const botGeo = extractSurfaceNetsSDF(botSdf, {
-      min: [-maxBotX, legBottomY - H * 0.02, -H * 0.16],
-      max: [maxBotX, waistY + H * 0.02, H * 0.15],
-      resolution: [32, isShorts ? 26 : 42, 22],
+      min: botMin,
+      max: botMax,
+      resolution: computeAdaptiveResolution({
+        boundsSize: [botMax[0] - botMin[0], botMax[1] - botMin[1], botMax[2] - botMin[2]],
+        baseResolution: [32, isShorts ? 26 : 42, 22],
+        complexity: isShorts ? 0.88 : 1.0,
+        region: 'clothing',
+        config: quality,
+        minAxis: 12,
+        maxAxis: 56,
+        aspectBlend: 0.15,
+      }),
       mirrorX: true,
-      smoothIterations: 3,
+      smoothIterations: computeAdaptiveSmoothIterations(3, quality),
       uvMode: 'cylindrical',
     });
     skinMesh(
@@ -381,19 +483,34 @@ export function buildClothingParts(
       d = smax(d, y - (waistY + H * 0.005), H * 0.003);
       return d;
     };
+    const wbMin: [number, number, number] = [-maxBotX, waistY - H * 0.03, -H * 0.14];
+    const wbMax: [number, number, number] = [maxBotX, waistY + H * 0.012, H * 0.14];
     const wbGeo = extractSurfaceNetsSDF(wbSdf, {
-      min: [-maxBotX, waistY - H * 0.03, -H * 0.14],
-      max: [maxBotX, waistY + H * 0.012, H * 0.14],
-      resolution: [28, 10, 22],
+      min: wbMin,
+      max: wbMax,
+      resolution: computeAdaptiveResolution({
+        boundsSize: [wbMax[0] - wbMin[0], wbMax[1] - wbMin[1], wbMax[2] - wbMin[2]],
+        baseResolution: [28, 10, 22],
+        complexity: 0.85,
+        region: 'secondary',
+        config: quality,
+        minAxis: 8,
+        maxAxis: 34,
+        aspectBlend: 0.15,
+      }),
       mirrorX: true,
-      smoothIterations: 2,
+      smoothIterations: computeAdaptiveSmoothIterations(2, quality),
       uvMode: 'cylindrical',
     });
     skinMesh('BottomWaistband', wbGeo, stitchMat, ['Hips', 'Spine'], 4.2);
 
     if (c.top.style === 'jacket' || c.top.style === 'none') {
-      const buttonMat = matEngine.createMaterial('metal', '#cbd5e1', { roughness: 0.25, metalness: 0.9 });
-      const btn = new THREE.CylinderGeometry(H * 0.005, H * 0.005, H * 0.005, 12);
+      const buttonMat = matEngine.createMaterial('metal', '#cbd5e1', {
+        roughness: 0.25,
+        metalness: 0.9,
+        textureSize: quality.textureSize,
+      });
+      const btn = new THREE.CylinderGeometry(H * 0.005, H * 0.005, H * 0.005, computeAdaptiveSegments(12, 'secondary', quality, 8));
       btn.rotateX(Math.PI / 2);
       btn.translate(0, waistY - H * 0.012, H * 0.085);
       skinMesh('BottomButton', btn, buttonMat, ['Hips', 'Spine']);
@@ -403,14 +520,26 @@ export function buildClothingParts(
   /* ---------------- 3. CLOSED SCULPTED FOOTWEAR ---------------- */
   if (c.shoes.style !== 'none') {
     const isLeather = c.shoes.style === 'boots' || c.shoes.style === 'loafers';
-    const upperMat = matEngine.createMaterial(isLeather ? 'leather' : 'fabric', c.shoes.color);
-    const soleMat = matEngine.createMaterial('plastic', c.shoes.soleColor, { roughness: 0.72 });
-    const treadMat = matEngine.createMaterial('plastic', '#1e2228', { roughness: 0.9 });
-    const laceMat = matEngine.createMaterial('fabric', '#f1f5f9', { roughness: 0.92 });
+    const upperMat = matEngine.createMaterial(isLeather ? 'leather' : 'fabric', c.shoes.color, {
+      textureSize: quality.textureSize,
+    });
+    const soleMat = matEngine.createMaterial('plastic', c.shoes.soleColor, {
+      roughness: 0.72,
+      textureSize: quality.textureSize,
+    });
+    const treadMat = matEngine.createMaterial('plastic', '#1e2228', {
+      roughness: 0.9,
+      textureSize: quality.textureSize,
+    });
+    const laceMat = matEngine.createMaterial('fabric', '#f1f5f9', {
+      roughness: 0.92,
+      textureSize: quality.textureSize,
+    });
 
     const footLen = lm.footLen;
     const footW = footLen * 0.44;
     const shoeH = c.shoes.style === 'boots' ? lm.ankleY * 1.72 : lm.ankleY * 1.05;
+    const soleRadialSegs = computeAdaptiveSegments(22, 'secondary', quality, 12);
 
     for (const side of [1, -1] as const) {
       const prefix = side === 1 ? 'Left' : 'Right';
@@ -420,13 +549,13 @@ export function buildClothingParts(
         { center: new THREE.Vector3(hx, 0, footLen * 0.22), rx: footW * 0.56, rz: footLen * 0.56, squareness: 2.5 },
         { center: new THREE.Vector3(hx, lm.ankleY * 0.12, footLen * 0.22), rx: footW * 0.57, rz: footLen * 0.56, squareness: 2.5 },
       ];
-      skinMesh(`${prefix}ShoeTread`, createLoftGeometry(treadRings, { radialSegments: 22 }), treadMat, [`${prefix}Foot`, `${prefix}ToeBase`]);
+      skinMesh(`${prefix}ShoeTread`, createLoftGeometry(treadRings, { radialSegments: soleRadialSegs }), treadMat, [`${prefix}Foot`, `${prefix}ToeBase`]);
 
       const soleRings: LoftRing[] = [
         { center: new THREE.Vector3(hx, lm.ankleY * 0.1, footLen * 0.22), rx: footW * 0.58, rz: footLen * 0.57, squareness: 2.5 },
         { center: new THREE.Vector3(hx, lm.ankleY * 0.3, footLen * 0.21), rx: footW * 0.56, rz: footLen * 0.55, squareness: 2.45 },
       ];
-      skinMesh(`${prefix}ShoeMidsole`, createLoftGeometry(soleRings, { radialSegments: 22 }), soleMat, [`${prefix}Foot`, `${prefix}ToeBase`]);
+      skinMesh(`${prefix}ShoeMidsole`, createLoftGeometry(soleRings, { radialSegments: soleRadialSegs }), soleMat, [`${prefix}Foot`, `${prefix}ToeBase`]);
 
       const shoeSdf = (x: number, y: number, z: number) => {
         const heel = sdEllipsoid(x, y, z, 0, lm.ankleY * 0.58, -footLen * 0.12, footW * 0.48, shoeH * 0.55, footLen * 0.24);
@@ -443,11 +572,22 @@ export function buildClothingParts(
         d = smax(d, y - shoeH, footW * 0.05);
         return d;
       };
+      const upperMin: [number, number, number] = [-footW * 0.65, lm.ankleY * 0.2, -footLen * 0.42];
+      const upperMax: [number, number, number] = [footW * 0.65, shoeH + 0.015, footLen * 0.8];
       const upperGeo = extractSurfaceNetsSDF(shoeSdf, {
-        min: [-footW * 0.65, lm.ankleY * 0.2, -footLen * 0.42],
-        max: [footW * 0.65, shoeH + 0.015, footLen * 0.8],
-        resolution: [18, 16, 26],
-        smoothIterations: 2,
+        min: upperMin,
+        max: upperMax,
+        resolution: computeAdaptiveResolution({
+          boundsSize: [upperMax[0] - upperMin[0], upperMax[1] - upperMin[1], upperMax[2] - upperMin[2]],
+          baseResolution: [18, 16, 26],
+          complexity: c.shoes.style === 'boots' ? 1.05 : 0.92,
+          region: 'secondary',
+          config: quality,
+          minAxis: 10,
+          maxAxis: 32,
+          aspectBlend: 0.2,
+        }),
+        smoothIterations: computeAdaptiveSmoothIterations(2, quality),
         uvMode: 'cylindrical',
       });
       upperGeo.translate(hx, 0, 0);

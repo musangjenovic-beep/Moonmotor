@@ -11,6 +11,8 @@ export interface ExportGLBOptions {
   binary?: boolean;
   animations?: THREE.AnimationClip[];
   filename?: string;
+  /** Hint indicating the exported object was prepared at maximum quality */
+  maxQuality?: boolean;
 }
 
 export function exportObjectToGLB(

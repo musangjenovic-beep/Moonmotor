@@ -124,21 +124,31 @@ export class MaterialEngine {
   private irisCache = new Map<string, THREE.CanvasTexture>();
   private maxAnisotropy = 4;
   private isSoftwareGl = false;
+  private defaultTextureSize = 256;
 
   setRendererCapabilities(maxAnisotropy: number, isSoftwareGl = false): void {
     this.maxAnisotropy = Math.min(8, Math.max(1, maxAnisotropy));
     this.isSoftwareGl = isSoftwareGl;
   }
 
+  setTextureResolution(size: number): void {
+    this.defaultTextureSize = Math.min(1024, Math.max(128, Math.round(size)));
+  }
+
+  getTextureResolution(): number {
+    return this.defaultTextureSize;
+  }
+
   getTextureCount(): number {
     return this.textureSets.size * 3 + this.irisCache.size;
   }
 
-  private generateCategoryTextures(category: MaterialCategory): TextureSet {
-    const cached = this.textureSets.get(category);
+  private generateCategoryTextures(category: MaterialCategory, requestedSize?: number): TextureSet {
+    const size = Math.min(1024, Math.max(128, Math.round(requestedSize ?? this.defaultTextureSize)));
+    const cacheKey = `${category}:${size}`;
+    const cached = this.textureSets.get(cacheKey);
     if (cached) return cached;
 
-    const size = 256;
     const seed = category.split('').reduce((a, ch) => a + ch.charCodeAt(0) * 31, 17);
     const [albedoC, aCtx] = createCanvas(size);
     const [roughC, rCtx] = createCanvas(size);
@@ -277,7 +287,7 @@ export class MaterialEngine {
       normalMap: configureTexture(normalC, false, repeatX, repeatY, this.maxAnisotropy),
       roughnessMap: configureTexture(roughC, false, repeatX, repeatY, this.maxAnisotropy),
     };
-    this.textureSets.set(category, set);
+    this.textureSets.set(cacheKey, set);
     return set;
   }
 
@@ -294,9 +304,10 @@ export class MaterialEngine {
       clearcoat: number;
       side: THREE.Side;
       envMapIntensity: number;
+      textureSize: number;
     }> = {}
   ): THREE.MeshPhysicalMaterial {
-    const tex = this.generateCategoryTextures(category);
+    const tex = this.generateCategoryTextures(category, overrides.textureSize);
     const color = new THREE.Color(colorHex);
 
     const defaults: Record<
@@ -464,12 +475,12 @@ export class MaterialEngine {
   }
 
   /** Helper exposing raw generated texture canvases for offline visual inspection */
-  debugExportTextureCanvases(category: MaterialCategory): {
+  debugExportTextureCanvases(category: MaterialCategory, textureSize?: number): {
     albedo: HTMLCanvasElement;
     normal: HTMLCanvasElement;
     roughness: HTMLCanvasElement;
   } {
-    const tex = this.generateCategoryTextures(category);
+    const tex = this.generateCategoryTextures(category, textureSize);
     return {
       albedo: tex.map.image as HTMLCanvasElement,
       normal: tex.normalMap.image as HTMLCanvasElement,
@@ -478,12 +489,13 @@ export class MaterialEngine {
   }
 
   /** Creates a detailed procedural radial iris CanvasTexture for realistic human eyes */
-  getIrisTexture(irisHex: string): THREE.CanvasTexture {
+  getIrisTexture(irisHex: string, requestedSize?: number): THREE.CanvasTexture {
+    const size = Math.min(1024, Math.max(128, Math.round(requestedSize ?? this.defaultTextureSize)));
     const key = irisHex.toLowerCase();
-    const cached = this.irisCache.get(key);
+    const cacheKey = `${key}:${size}`;
+    const cached = this.irisCache.get(cacheKey);
     if (cached) return cached;
 
-    const size = 256;
     const [canvas, ctx] = createCanvas(size);
     const cx = size / 2;
     const cy = size / 2;
@@ -541,7 +553,7 @@ export class MaterialEngine {
     const tex = configureTexture(canvas, true, 1, 1, this.maxAnisotropy);
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
-    this.irisCache.set(key, tex);
+    this.irisCache.set(cacheKey, tex);
     return tex;
   }
 

@@ -22,6 +22,13 @@ import {
   smin,
 } from './GeometryEngine';
 import { MaterialEngine } from './MaterialEngine';
+import {
+  DEFAULT_QUALITY_CONFIG,
+  computeAdaptiveResolution,
+  computeAdaptiveSegments,
+  computeAdaptiveSmoothIterations,
+  type QualityConfig,
+} from './QualityProfile';
 import { buildHairGroup } from './HairEngine';
 import { buildClothingParts, type BodySdfFn } from './ClothingEngine';
 import {
@@ -31,7 +38,14 @@ import {
   type RigBuildResult,
 } from './SkeletonEngine';
 import { generateFaceMorphTargets } from './FacialEngine';
-import type { CharacterSpec, FacialTargetName } from './types';
+import type { BodyGender, CharacterSpec, FacialTargetName } from './types';
+
+/** Resolves anatomical sex dimorphism from explicit body.gender or build fallback */
+export function resolveBodyGender(spec: CharacterSpec): BodyGender {
+  if (spec.body.gender) return spec.body.gender;
+  if (spec.body.build === 'curvy') return 'female';
+  return 'male';
+}
 
 export interface BuiltCharacter {
   root: THREE.Group;
@@ -59,368 +73,540 @@ export interface BuiltCharacter {
   dispose: () => void;
 }
 
-/** Classical balanced adult proportions (~7.45 heads tall) */
+/** Sex-dimorphic classical human proportions (~7.65 heads male, ~7.35 heads female) */
 export function computeLandmarks(spec: CharacterSpec): HumanoidLandmarks {
   const H = spec.body.height;
+  const gender = resolveBodyGender(spec);
+  const isMale = gender === 'male';
+  const isFemale = gender === 'female';
+
   const buildMul =
-    spec.body.build === 'slim' ? 0.88
-    : spec.body.build === 'athletic' ? 1.05
-    : spec.body.build === 'broad' ? 1.13
-    : spec.body.build === 'curvy' ? 1.03
+    spec.body.build === 'slim' ? 0.89
+    : spec.body.build === 'athletic' ? 1.04
+    : spec.body.build === 'broad' ? 1.1
+    : spec.body.build === 'curvy' ? 1.01
     : 1.0;
 
   const legFactor = spec.body.limbLength;
-  const headUnit = (H / 7.45) * spec.body.headScale;
+  // Grounded realistic human head-to-body ratio (male ~7.35, female ~7.25)
+  const headDivisor = isMale ? 7.35 : isFemale ? 7.25 : 7.3;
+  const headUnit = (H / headDivisor) * spec.body.headScale;
+  const headH = headUnit * spec.head.height;
+  const headW = headUnit * (isMale ? 0.74 : 0.71) * spec.head.width;
+  const headD = headUnit * (isMale ? 0.86 : 0.82) * spec.head.depth;
+
   const headTopY = H;
-  const headBaseY = H - headUnit;
-  const neckLen = headUnit * 0.4;
-  const neckY = headBaseY - neckLen * 0.46;
-  const headY = headBaseY + headUnit * 0.14;
-  const shoulderY = headBaseY - neckLen;
+  const headBaseY = H - headH;
+  // Clean exposed cylindrical neck (male shorter/stronger, female slightly slenderer/longer)
+  const neckLen = headH * (isMale ? 0.36 : 0.4);
+  const neckY = headBaseY - neckLen * 0.38;
+  const headY = headBaseY + headH * 0.12;
+  const shoulderY = headBaseY - neckLen * 0.94;
   const spine2Y = shoulderY - H * 0.082;
-  const spine1Y = shoulderY - H * 0.175;
-  const spineY = shoulderY - H * 0.255;
-  const hipsY = H * (0.505 + (legFactor - 1) * 0.08);
-  const kneeY = hipsY * 0.535;
-  const ankleY = H * 0.048;
+  const spine1Y = shoulderY - H * 0.172;
+  const spineY = shoulderY - H * 0.258;
+  const hipsY = H * ((isMale ? 0.515 : 0.505) + (legFactor - 1) * 0.075);
+  const kneeY = hipsY * 0.54;
+  const ankleY = H * 0.044;
 
-  // Harmonious relaxed shoulder width
-  const shoulderX = H * 0.109 * spec.body.shoulderWidth * buildMul;
-  const upperArmLen = H * 0.168 * legFactor;
-  const foreArmLen = H * 0.15 * legFactor;
-  const handLen = H * 0.098 * Math.sqrt(spec.body.headScale * 0.65 + 0.35);
+  // Natural sexual dimorphism: Male broad biacromial shoulders / lean pelvis; Female softer shoulders / wider hips
+  const baseShoulder = isMale ? 0.106 : isFemale ? 0.091 : 0.099;
+  const shoulderX = H * baseShoulder * spec.body.shoulderWidth * buildMul;
+  const upperArmLen = H * 0.17 * legFactor;
+  const foreArmLen = H * 0.146 * legFactor;
+  const handLen = H * (isMale ? 0.102 : 0.092) * Math.sqrt(spec.body.headScale * 0.6 + 0.4);
 
-  // Relaxed natural A-pose hang with crisp arm-to-hip air gap (prevents sleeve-to-torso garment fusion!)
-  const armAngle = 0.29;
+  // Relaxed natural standing A-pose hang
+  const armAngle = isMale ? 0.23 : 0.21;
   const elbowX = shoulderX + Math.sin(armAngle) * upperArmLen;
   const elbowY = shoulderY - Math.cos(armAngle) * upperArmLen;
-  const wristAngle = 0.25;
+  const wristAngle = isMale ? 0.19 : 0.17;
   const wristX = elbowX + Math.sin(wristAngle) * foreArmLen;
   const wristY = elbowY - Math.cos(wristAngle) * foreArmLen;
 
-  const hipX = H * 0.055 * spec.body.hipWidth * (spec.body.build === 'curvy' ? 1.12 : buildMul * 0.96);
-  const footLen = H * 0.148;
-
-  const headH = headUnit * spec.head.height;
-  const headW = headUnit * 0.72 * spec.head.width;
-  const headD = headUnit * 0.83 * spec.head.depth;
+  const baseHip = isMale ? 0.056 : isFemale ? 0.066 : 0.06;
+  const hipX = H * baseHip * spec.body.hipWidth * (isFemale && spec.body.build === 'curvy' ? 1.05 : 1.0);
+  const footLen = H * (isMale ? 0.132 : 0.122);
 
   return {
     hipsY, spineY, spine1Y, spine2Y, neckY, headY, headTopY,
-    jawY: headBaseY + headH * 0.24,
-    jawZ: headD * 0.11,
-    // Classical mid-head eye placement (50% headH)
-    eyeY: headBaseY + headH * 0.505 + spec.eyes.verticalOffset,
+    jawY: headBaseY + headH * 0.23,
+    jawZ: headD * 0.08,
+    eyeY: headBaseY + headH * (isMale ? 0.515 : 0.505) + spec.eyes.verticalOffset,
     eyeZ: headD * 0.345,
-    eyeX: headW * 0.194 * spec.eyes.spacing,
+    eyeX: headW * 0.192 * spec.eyes.spacing,
     shoulderX, shoulderY, elbowX, elbowY, wristX, wristY, handLen,
     hipX, kneeY, ankleY, footLen, totalHeight: H,
   };
 }
 
 /* ============================================================================
- * 1. REFINED ANATOMICAL HEAD & FACE SDF
+ * 1. REFINED ANATOMICAL HEAD & FACE SDF (Strong Planar Male / Soft Female)
  * ============================================================================ */
 
 function buildSculptedHeadSDF(
   spec: CharacterSpec,
   headW: number,
   headH: number,
-  headD: number
+  headD: number,
+  quality: QualityConfig
 ): THREE.BufferGeometry {
+  const gender = resolveBodyGender(spec);
+  const isMale = gender === 'male';
   const skull = spec.head.skullShape;
   const jawMul = spec.head.jawWidth;
   const chinMul = spec.head.chinLength;
   const cheek = spec.head.cheekboneFullness;
   const forehead = spec.head.foreheadHeight;
 
-  const eyeX = headW * 0.194 * spec.eyes.spacing;
-  const eyeY = headH * 0.505 + spec.eyes.verticalOffset;
+  const eyeX = headW * 0.192 * spec.eyes.spacing;
+  const eyeY = headH * (isMale ? 0.515 : 0.505) + spec.eyes.verticalOffset;
 
   const n = spec.nose;
-  const noseW = headW * 0.084 * n.width;
-  const noseTopY = headH * (0.495 + 0.032 * n.length);
-  const noseTipY = headH * 0.362 + n.tipLift * headH * 0.016;
-  const noseRootZ = headD * 0.368;
-  const noseTipZ = headD * (0.44 + 0.044 * n.bridgeHeight);
+  const noseW = headW * (isMale ? 0.088 : 0.076) * n.width;
+  const noseTopY = headH * (isMale ? 0.512 : 0.5) + (n.length - 1) * headH * 0.02;
+  const noseTipY = headH * 0.365 + n.tipLift * headH * 0.015;
+  const noseRootZ = headD * (isMale ? 0.39 : 0.372);
+  const noseTipZ = headD * ((isMale ? 0.488 : 0.46) + 0.036 * (n.bridgeHeight - 1));
 
   const m = spec.mouth;
-  const mouthY = headH * 0.245 + m.verticalOffset;
-  const mouthHalfW = headW * 0.158 * m.width * (m.shape === 'wide' ? 1.12 : 1.0);
-  const lipT = headH * 0.018 * m.lipThickness * (m.shape === 'full' ? 1.2 : m.shape === 'thin' ? 0.72 : 1.0);
+  const mouthY = headH * 0.242 + m.verticalOffset;
+  const mouthHalfW = headW * (isMale ? 0.158 : 0.146) * m.width * (m.shape === 'wide' ? 1.1 : 1.0);
+  const lipT = headH * (isMale ? 0.016 : 0.018) * m.lipThickness * (m.shape === 'full' ? 1.16 : m.shape === 'thin' ? 0.74 : 1.0);
 
-  const craniumRX = headW * 0.49 * (skull === 'round' ? 1.04 : skull === 'long' ? 0.92 : skull === 'heart' ? 1.06 : 1.0);
-  const craniumRY = headH * 0.425 * (skull === 'long' ? 1.04 : skull === 'round' ? 0.96 : 1.0);
-  const craniumRZ = headD * 0.5 * (skull === 'round' ? 1.02 : 1.0);
-  const jawCornerX = headW * 0.342 * jawMul * (skull === 'square' ? 1.1 : skull === 'heart' ? 0.87 : 1.0);
+  const craniumRX = headW * 0.485 * (skull === 'round' ? 1.03 : skull === 'long' ? 0.94 : skull === 'heart' ? 1.05 : 1.0);
+  const craniumRY = headH * 0.398 * (skull === 'long' ? 1.02 : skull === 'round' ? 0.97 : 1.0);
+  const craniumRZ = headD * 0.49 * (skull === 'round' ? 1.02 : 1.0);
+
+  // Key male/female fix: natural gonial corner sitting inside cheekbone width
+  const gonialX = headW * (isMale ? 0.335 : 0.322) * THREE.MathUtils.clamp(jawMul, 0.88, 1.12) * (skull === 'square' ? 1.05 : skull === 'heart' ? 0.94 : 1.0);
+  const gonialY = headH * (isMale ? 0.275 : 0.295);
+  const chinZ = headD * (isMale ? 0.352 : 0.33) * THREE.MathUtils.clamp(chinMul, 0.9, 1.1);
 
   const sdf = (ax: number, y: number, z: number): number => {
-    // Cranium & balanced occiput
-    let d = sdEllipsoid(ax, y, z, 0, headH * 0.585, -headD * 0.048, craniumRX, craniumRY, craniumRZ);
-    const occiput = sdEllipsoid(ax, y, z, 0, headH * 0.525, -headD * 0.165, craniumRX * 0.87, headH * 0.31, headD * 0.365);
+    // 1. Cranium + rounded occiput (compact natural braincase, zero egghead dome!)
+    let d = sdEllipsoid(ax, y, z, 0, headH * 0.568, -headD * 0.058, craniumRX, craniumRY, craniumRZ);
+    const occiput = sdEllipsoid(ax, y, z, 0, headH * 0.5, -headD * 0.155, craniumRX * 0.86, headH * 0.29, headD * 0.35);
     d = smin(d, occiput, headW * 0.12);
 
-    // Smooth rounded forehead flowing directly into brow & nasion
-    const fh = sdEllipsoid(ax, y, z, 0, headH * 0.67, headD * 0.125, craniumRX * 0.85, headH * 0.195 * forehead, headD * 0.345);
-    d = smin(d, fh, headW * 0.11);
+    // 2. Upright forehead plane (balanced height, never alien domed!)
+    const frontal = sdEllipsoid(ax, y, z, 0, headH * 0.648, headD * 0.155, craniumRX * 0.85, headH * 0.185 * forehead, headD * 0.3);
+    d = smin(d, frontal, headW * 0.095);
 
-    // Very subtle temple plane flattening (no pinched dents!)
-    const templeCut = sdEllipsoid(ax, y, z, headW * 0.54, headH * 0.58, headD * 0.18, headW * 0.085, headH * 0.13, headD * 0.16);
-    d = smax(d, -templeCut, headW * 0.1);
+    // Subtle flat temple plane framing eyebrows
+    const temple = sdEllipsoid(ax, y, z, headW * 0.535, headH * 0.565, headD * 0.16, headW * 0.072, headH * 0.14, headD * 0.15);
+    d = smax(d, -temple, headW * 0.078);
 
-    // Facial maxilla / midface plane
-    const faceMask = sdEllipsoid(ax, y, z, 0, headH * 0.372, headD * 0.075, headW * 0.408, headH * 0.275, headD * 0.355);
-    d = smin(d, faceMask, headW * 0.115);
+    // 3. Facial skeleton / maxilla cylinder (healthy full adult face plane on both sexes!)
+    const midface = sdEllipsoid(ax, y, z, 0, headH * 0.39, headD * 0.09, headW * (isMale ? 0.402 : 0.388), headH * 0.275, headD * 0.34);
+    d = smin(d, midface, headW * 0.095);
 
-    // Graceful sculpted cheekbones tapering toward ear
+    // 4. Sculpted zygomatic arch
     const zygoma = sdRoundCone(
       ax, y, z,
-      headW * 0.195, headH * 0.405, headD * 0.29,
-      headW * 0.375, headH * 0.43, headD * 0.075,
-      headW * (0.095 + cheek * 0.022),
-      headW * (0.082 + cheek * 0.018)
+      headW * 0.185, headH * 0.415, headD * 0.28,
+      headW * (isMale ? 0.392 : 0.372), headH * 0.442, headD * 0.045,
+      headW * (isMale ? 0.088 : 0.096 + cheek * 0.015),
+      headW * (isMale ? 0.078 : 0.082)
     );
-    d = smin(d, zygoma, headW * 0.095);
+    d = smin(d, zygoma, headW * 0.078);
 
-    // Soft continuous jaw ramus -> mandibular body -> rounded chin
-    const jawRamus = sdRoundCone(
+    // 5. Crisp continuous lateral cheek/masseter wall
+    const jawWall = sdRoundCone(
       ax, y, z,
-      jawCornerX, headH * 0.385, -headD * 0.055,
-      jawCornerX * 0.92, headH * 0.215, headD * 0.04,
-      headW * 0.102, headW * 0.09
+      headW * (isMale ? 0.365 : 0.345), headH * 0.405, headD * 0.02,
+      gonialX, gonialY, -headD * 0.005,
+      headW * (isMale ? 0.094 : 0.088),
+      headW * (isMale ? 0.082 : 0.076)
     );
-    d = smin(d, jawRamus, headW * 0.085);
+    d = smin(d, jawWall, headW * 0.08);
 
+    // Clean mandibular body curving smoothly forward from gonial corner to chin
     const jawBody = sdRoundCone(
       ax, y, z,
-      jawCornerX * 0.9, headH * 0.215, headD * 0.045,
-      headW * 0.068, headH * 0.092, headD * 0.295 * chinMul,
-      headW * 0.088, headW * (skull === 'square' ? 0.102 : 0.084)
+      gonialX, gonialY, 0.0,
+      headW * (isMale ? 0.1 : 0.072), headH * (isMale ? 0.118 : 0.128), chinZ - headD * 0.02,
+      headW * (isMale ? 0.08 : 0.074),
+      headW * (isMale ? 0.076 : 0.068)
     );
-    d = smin(d, jawBody, headW * 0.092);
+    d = smin(d, jawBody, headW * 0.074);
 
-    // Smooth buccal cheek volume connecting zygoma to jawline
-    const cheekPad = sdEllipsoid(ax, y, z, headW * 0.21, headH * 0.285, headD * 0.175, headW * 0.145, headH * 0.138, headD * 0.168);
-    d = smin(d, cheekPad, headW * 0.095);
-
-    // Gentle rounded chin
-    const chin = sdEllipsoid(ax, y, z, 0, headH * 0.092, headD * 0.312 * chinMul, headW * (skull === 'square' ? 0.148 : 0.122), headH * 0.072, headD * 0.115);
-    d = smin(d, chin, headW * 0.072);
-
-    // Smooth perioral muzzle integrating cheeks into lips
-    const muzzle = sdEllipsoid(ax, y, z, 0, mouthY + headH * 0.016, headD * 0.28, headW * 0.212, headH * 0.112, headD * 0.142);
-    d = smin(d, muzzle, headW * 0.078);
-
-    // Soft supraorbital brow ridge (flows naturally into temples & glabella)
-    const brow = sdRoundCone(
+    // Healthy buccal cheek fullness (fixes gaunt sunken cheeks on both Malik and Clara!)
+    const cheekFill = sdEllipsoid(
       ax, y, z,
-      0, eyeY + headH * 0.074, headD * 0.382,
-      headW * 0.285, eyeY + headH * 0.072, headD * 0.27,
-      headW * 0.06, headW * 0.05
+      headW * 0.195, headH * 0.31, headD * 0.19,
+      headW * (isMale ? 0.15 : 0.162),
+      headH * 0.145,
+      headD * (isMale ? 0.16 : 0.172)
     );
-    d = smin(d, brow, headW * 0.062);
+    d = smin(d, cheekFill, headW * 0.09);
 
-    // Smooth balanced orbital sockets (natural fleshy recess, no dark skull holes)
+    // Crisp chin projection (squared firm male, soft rounded oval female — zero witch chin!)
+    const chin = sdEllipsoid(
+      ax, y, z,
+      0, headH * (isMale ? 0.106 : 0.132), chinZ,
+      headW * (isMale ? (skull === 'square' ? 0.13 : 0.118) : 0.118),
+      headH * (isMale ? 0.066 : 0.068),
+      headD * (isMale ? 0.098 : 0.088)
+    );
+    d = smin(d, chin, headW * 0.066);
+
+    // Firm integrated oral barrel (muzzle curves cleanly behind closed lips!)
+    const muzzle = sdEllipsoid(ax, y, z, 0, mouthY + headH * 0.015, headD * 0.26, headW * 0.205, headH * 0.115, headD * 0.17);
+    d = smin(d, muzzle, headW * 0.072);
+
+    // 6. Prominent Supraorbital Brow Ridge (stronger flatter horizontal shelf on male!)
+    const browRidge = sdRoundCone(
+      ax, y, z,
+      0, eyeY + headH * 0.068, headD * (isMale ? 0.422 : 0.388),
+      headW * (isMale ? 0.275 : 0.25), eyeY + headH * 0.066, headD * (isMale ? 0.295 : 0.268),
+      headW * (isMale ? 0.056 : 0.044),
+      headW * (isMale ? 0.048 : 0.038)
+    );
+    d = smin(d, browRidge, headW * 0.052);
+
+    // Recessed orbital sockets cleanly beneath the brow overhang
     const socket = sdEllipsoid(
       ax, y, z,
-      eyeX, eyeY, headD * 0.422,
-      headW * 0.112, headH * 0.058, headD * 0.092
+      eyeX, eyeY, headD * (isMale ? 0.41 : 0.402),
+      headW * 0.106, headH * 0.052, headD * 0.092
     );
-    d = smax(d, -socket, headW * 0.048);
+    d = smax(d, -socket, headW * 0.038);
 
-    // Volumetric nose with smooth nasion bridge, soft rounded tip & subtle alar wings
+    // 7. Structured anatomical nose (glabella -> soft nasion dip -> natural bridge -> tip -> alae)
+    const nasionCut = sdEllipsoid(ax, y, z, 0, noseTopY + headH * 0.025, headD * 0.458, headW * 0.078, headH * 0.022, headD * 0.042);
+    d = smax(d, -nasionCut, headW * 0.026);
+
     const midY = (noseTopY + noseTipY) * 0.5;
-    const hump = n.shape === 'aquiline' ? headD * 0.018 : n.shape === 'button' ? -headD * 0.014 : 0;
+    const hump = n.shape === 'aquiline' ? headD * 0.014 : n.shape === 'button' ? -headD * 0.012 : 0;
+    const bridgeR = headW * (isMale ? 0.044 : 0.036) * (n.shape === 'broad' ? 1.15 : 1.0);
     const noseBridge = sdRoundCone(
       ax, y, z,
-      0, noseTopY, noseRootZ,
-      0, midY, (noseRootZ + noseTipZ) * 0.5 + hump - headD * 0.01,
-      headW * 0.054, headW * (n.shape === 'broad' ? 0.06 : 0.046)
+      0, noseTopY, noseRootZ - headD * 0.008,
+      0, midY, (noseRootZ + noseTipZ) * 0.5 + hump - headD * 0.006,
+      bridgeR * 0.85, bridgeR * 1.0
     );
     const noseLower = sdRoundCone(
       ax, y, z,
-      0, midY, (noseRootZ + noseTipZ) * 0.5 + hump - headD * 0.01,
+      0, midY, (noseRootZ + noseTipZ) * 0.5 + hump - headD * 0.006,
       0, noseTipY, noseTipZ,
-      headW * (n.shape === 'broad' ? 0.06 : 0.046),
-      headW * (n.shape === 'broad' ? 0.07 : 0.055)
+      bridgeR * 1.0, bridgeR * 1.12
     );
-    const noseTip = sdEllipsoid(ax, y, z, 0, noseTipY, noseTipZ, noseW * 0.65, headH * 0.032, headD * 0.042);
-    const alar = sdEllipsoid(ax, y, z, noseW * 0.64, noseTipY - headH * 0.012, noseTipZ - headD * 0.046, noseW * 0.48, headH * 0.025, headD * 0.04);
+    const noseTip = sdEllipsoid(ax, y, z, 0, noseTipY, noseTipZ, noseW * 0.58, headH * 0.027, headD * 0.04);
+    const alar = sdEllipsoid(ax, y, z, noseW * 0.56, noseTipY - headH * 0.011, noseTipZ - headD * 0.044, noseW * 0.44, headH * 0.023, headD * 0.036);
+    let noseD = smin(noseBridge, noseLower, headW * 0.028);
+    noseD = smin(noseD, noseTip, headW * 0.028);
+    noseD = smin(noseD, alar, headW * 0.026);
+    d = smin(d, noseD, headW * 0.04);
 
-    let noseD = smin(noseBridge, noseLower, headW * 0.034);
-    noseD = smin(noseD, noseTip, headW * 0.034);
-    noseD = smin(noseD, alar, headW * 0.03);
-    d = smin(d, noseD, headW * 0.045);
+    // Subtle underside nostrils (never cutting dark craters on the front face)
+    const nostril = sdEllipsoid(ax, y, z, noseW * 0.36, noseTipY - headH * 0.028, noseTipZ - headD * 0.044, noseW * 0.16, headH * 0.01, headD * 0.022);
+    d = smax(d, -nostril, headW * 0.01);
 
-    const nostril = sdEllipsoid(ax, y, z, noseW * 0.4, noseTipY - headH * 0.026, noseTipZ - headD * 0.042, noseW * 0.17, headH * 0.011, headD * 0.02);
-    d = smax(d, -nostril, headW * 0.012);
+    // 8. Soft philtrum & gently sculpted CLOSED neutral lips (zero open tooth hole!)
+    const philtrum = sdCapsule(ax, y, z, 0, noseTipY - headH * 0.034, headD * 0.444, 0, mouthY + lipT * 1.2, headD * 0.438, headW * 0.011);
+    d = smax(d, -philtrum, headW * 0.022);
 
-    // Gentle philtrum groove (never pinches upper lip)
-    const philtrum = sdCapsule(ax, y, z, 0, noseTipY - headH * 0.036, headD * 0.432, 0, mouthY + lipT * 1.1, headD * 0.432, headW * 0.015);
-    d = smax(d, -philtrum, headW * 0.028);
-
-    // Sculpted integrated upper & lower lips
     const upperLip = sdRoundCone(
       ax, y, z,
-      0, mouthY + lipT * (m.shape === 'cupid' ? 0.72 : 0.56), headD * 0.412,
-      mouthHalfW, mouthY - lipT * 0.06, headD * 0.342,
-      lipT * 0.88, lipT * 0.38
+      0, mouthY + lipT * 0.52, headD * 0.415,
+      mouthHalfW, mouthY - lipT * 0.04, headD * 0.335,
+      lipT * 0.85, lipT * 0.36
     );
     const lowerLip = sdRoundCone(
       ax, y, z,
-      0, mouthY - lipT * 0.66, headD * 0.408,
-      mouthHalfW * 0.92, mouthY - lipT * 0.16, headD * 0.34,
-      lipT * 0.98, lipT * 0.36
+      0, mouthY - lipT * 0.62, headD * 0.408,
+      mouthHalfW * 0.92, mouthY - lipT * 0.12, headD * 0.334,
+      lipT * 0.94, lipT * 0.34
     );
-    d = smin(d, upperLip, headW * 0.028);
-    d = smin(d, lowerLip, headW * 0.028);
+    d = smin(d, upperLip, headW * 0.024);
+    d = smin(d, lowerLip, headW * 0.024);
 
-    // Gentle mentolabial fold flowing smoothly into chin
-    const chinHollow = sdCapsule(ax, y, z, 0, mouthY - lipT * 1.9, headD * 0.425, headW * 0.09, mouthY - lipT * 1.85, headD * 0.385, headH * 0.015);
-    d = smax(d, -chinHollow, headW * 0.03);
-
-    const oralSlit = sdRoundCone(
+    // Very shallow soft lip parting crease (strictly surface shadow — never pierces to teeth!)
+    const oralCrease = sdRoundCone(
       ax, y, z,
       0, mouthY - lipT * 0.04, headD * 0.448,
-      mouthHalfW * 0.84, mouthY - lipT * 0.11, headD * 0.36,
-      lipT * 0.28, lipT * 0.14
+      mouthHalfW * 0.86, mouthY - lipT * 0.09, headD * 0.362,
+      lipT * 0.14, lipT * 0.08
     );
-    d = smax(d, -oralSlit, headW * 0.018);
+    d = smax(d, -oralCrease, headW * 0.01);
 
-    // Smooth submental plane & neck cylinder socket
-    const neckSocket = sdRoundCone(
+    // Clean mentolabial fold between lower lip & projecting chin
+    const chinFold = sdCapsule(ax, y, z, 0, mouthY - lipT * 1.85, headD * 0.425, headW * 0.08, mouthY - lipT * 1.8, headD * 0.388, headH * 0.013);
+    d = smax(d, -chinFold, headW * 0.026);
+
+    // 9. Clean sharp horizontal underside of jaw (CRITICAL for masculine head/neck silhouette!)
+    // Tucked small neck stem only at the rear-center — NO giant swollen chin-to-chest cone!
+    const submentalPlane = headH * 0.058 - y;
+    const jawFrontMask = Math.max(0, Math.min(1, (z + headD * 0.04) / (headD * 0.24)));
+    if (jawFrontMask > 0.01) {
+      d = smax(d, submentalPlane - (1 - jawFrontMask) * headH * 0.12, headW * 0.042);
+    }
+    const cranialStem = sdRoundCone(
       ax, y, z,
       0, -headH * 0.085, -headD * 0.068,
-      0, headH * 0.24, -headD * 0.058,
-      headW * 0.29, headW * 0.31
+      0, headH * 0.22, -headD * 0.062,
+      headW * (isMale ? 0.268 : 0.225),
+      headW * (isMale ? 0.278 : 0.238)
     );
-    d = smin(d, neckSocket, headW * 0.095);
-
-    const submentalCut = sdEllipsoid(ax, y, z, 0, headH * 0.012, headD * 0.255, headW * 0.21, headH * 0.058, headD * 0.135);
-    d = smax(d, -submentalCut, headW * 0.055);
+    d = smin(d, cranialStem, headW * 0.045);
 
     return d;
   };
 
+  const minPt: [number, number, number] = [-headW * 0.62, -headH * 0.085, -headD * 0.62];
+  const maxPt: [number, number, number] = [headW * 0.62, headH * 1.06, headD * 0.62];
   return extractSurfaceNetsSDF(sdf, {
-    min: [-headW * 0.62, -headH * 0.085, -headD * 0.64],
-    max: [headW * 0.62, headH * 1.07, headD * 0.62],
-    resolution: [42, 48, 40],
+    min: minPt,
+    max: maxPt,
+    resolution: computeAdaptiveResolution({
+      boundsSize: [maxPt[0] - minPt[0], maxPt[1] - minPt[1], maxPt[2] - minPt[2]],
+      baseResolution: [44, 50, 42],
+      complexity: 1.1,
+      region: 'face',
+      config: quality,
+      minAxis: 28,
+      maxAxis: 68,
+      aspectBlend: 0.22,
+    }),
     mirrorX: true,
-    smoothIterations: 4,
+    smoothIterations: computeAdaptiveSmoothIterations(3, quality),
     uvMode: 'spherical',
   });
 }
 
 /* ============================================================================
- * 2. HARMONIOUS SEAMLESS BODY SDF (Shared with ClothingEngine)
+ * 2. SEX-DIMORPHIC ANATOMICAL BODY & UPRIGHT NECK SDF
+ *    Male: Upright cylindrical neck + SCM tendons + Adam's apple + low traps
+ *          + broad planar pecs + sternum/ab contour + V-taper + lean hips.
+ *    Female: Slender neck + soft sloped traps + delicate bust + higher narrow
+ *            waist + rounded iliac pelvis & glutes.
  * ============================================================================ */
 
 function createBodySdf(spec: CharacterSpec, lm: HumanoidLandmarks): BodySdfFn {
   const H = lm.totalHeight;
-  const buildMul =
-    spec.body.build === 'slim' ? 0.87
-    : spec.body.build === 'athletic' ? 1.05
-    : spec.body.build === 'broad' ? 1.13
-    : spec.body.build === 'curvy' ? 1.03
-    : 1.0;
-
-  const isCurvy = spec.body.build === 'curvy';
+  const gender = resolveBodyGender(spec);
+  const isMale = gender === 'male';
+  const isFemale = gender === 'female';
   const isAthletic = spec.body.build === 'athletic' || spec.body.build === 'broad';
+
+  const buildMul =
+    spec.body.build === 'slim' ? 0.89
+    : spec.body.build === 'athletic' ? 1.04
+    : spec.body.build === 'broad' ? 1.1
+    : spec.body.build === 'curvy' ? 1.02
+    : 1.0;
 
   const sX = lm.shoulderX;
   const sY = lm.shoulderY;
-  const chestD = H * 0.062 * spec.body.chestDepth * buildMul;
-  const waistW = H * 0.07 * spec.body.waistWidth * (isCurvy ? 0.84 : buildMul * 0.93);
-  const hipW = lm.hipX * 1.44;
-  const neckR = H * 0.03 * (spec.body.build === 'broad' ? 1.07 : 0.98);
+  const hX = lm.hipX;
+  const chestD = H * (isMale ? 0.06 : 0.055) * spec.body.chestDepth * buildMul;
+  const ribW = sX * (isMale ? 0.78 : 0.73);
+  const waistW = H * (isMale ? 0.069 : 0.06) * spec.body.waistWidth * (isMale ? (isAthletic ? 0.97 : 1.0) : 0.96);
+  const pelvisW = hX * (isMale ? 1.38 : 1.44);
 
-  const armRSh = H * 0.032 * buildMul;
-  const armRBic = H * 0.029 * buildMul;
-  const armRElb = H * 0.0225 * buildMul;
-  const armRFor = H * 0.0245 * buildMul;
-  const armRWr = H * 0.0165 * buildMul;
+  // Clean cylindrical neck diameter (~0.70x male head width, ~0.58x female head width)
+  const neckR = H * (isMale ? 0.0325 : 0.0255) * (spec.body.build === 'broad' ? 1.05 : 1.0);
+  const neckZBase = -H * 0.01;
+  const neckZTop = -H * 0.002; // slight natural forward cervical pitch (~6°)
 
-  const thighR = H * 0.053 * (isCurvy ? 1.1 : isAthletic ? 1.05 : buildMul);
-  const kneeR = H * 0.0325 * buildMul;
-  const calfR = H * 0.0365 * (isAthletic ? 1.05 : buildMul);
-  const ankleR = H * 0.021 * buildMul;
+  // Realistic limb radii (solid wrists eliminating step crease!)
+  const armRSh = H * (isMale ? 0.0345 : 0.027) * buildMul;
+  const armRBic = H * (isMale ? 0.0295 : 0.0238) * buildMul;
+  const armRElb = H * (isMale ? 0.0235 : 0.02) * buildMul;
+  const armRFor = H * (isMale ? 0.0258 : 0.021) * buildMul;
+  const armRWr = H * (isMale ? 0.0195 : 0.0165) * buildMul;
+
+  const thighR = H * (isMale ? 0.051 : 0.053) * (isMale && isAthletic ? 1.04 : 1.0);
+  const kneeR = H * (isMale ? 0.032 : 0.0305) * buildMul;
+  const calfR = H * (isMale ? 0.0355 : 0.033) * buildMul;
+  const ankleR = H * (isMale ? 0.0215 : 0.0192) * buildMul;
 
   const eX = lm.elbowX;
   const eY = lm.elbowY;
   const wX = lm.wristX;
   const wY = lm.wristY;
-  const hX = lm.hipX;
   const kY = lm.kneeY;
   const aY = lm.ankleY;
 
   return (ax: number, y: number, z: number): number => {
-    // Pelvis with gentle anterior tilt for natural human S-curve
-    let d = sdEllipsoid(ax, y, z, 0, lm.hipsY + H * 0.004, -H * 0.008, hipW * 0.95, H * 0.075, chestD * 0.92);
-    const glute = sdEllipsoid(ax, y, z, hX * 0.68, lm.hipsY - H * 0.01, -chestD * 0.52, hX * 0.8, H * 0.058, chestD * (isCurvy ? 0.78 : 0.62));
-    d = smin(d, glute, H * 0.034);
+    // 1. Pelvis / Hips / Glutes (straighter/narrower on male, fuller/rounded on female)
+    let d = sdEllipsoid(ax, y, z, 0, lm.hipsY + H * 0.006, -H * 0.008, pelvisW, H * (isMale ? 0.068 : 0.075), chestD * (isMale ? 0.86 : 0.94));
+    const iliac = sdEllipsoid(ax, y, z, hX * 0.88, lm.hipsY + H * 0.034, -H * 0.002, hX * (isMale ? 0.6 : 0.68), H * 0.042, chestD * 0.78);
+    d = smin(d, iliac, H * 0.034);
 
-    // Lumbar waist curving gently forward
-    const waist = sdEllipsoid(ax, y, z, 0, lm.spineY + H * 0.015, H * 0.006, waistW * 0.96, H * 0.076, chestD * 0.79);
-    d = smin(d, waist, H * 0.05);
+    const glute = sdEllipsoid(
+      ax, y, z,
+      hX * 0.66, lm.hipsY - H * 0.01, -chestD * (isMale ? 0.44 : 0.56),
+      hX * (isMale ? 0.72 : 0.82),
+      H * (isMale ? 0.056 : 0.064),
+      chestD * (isMale ? 0.58 : 0.74)
+    );
+    d = smin(d, glute, H * 0.026);
+    // Crisp gluteal cleft on back
+    const gluteCleft = sdCapsule(ax, y, z, 0, lm.hipsY - H * 0.052, -chestD * 0.96, 0, lm.hipsY + H * 0.028, -chestD * 0.96, H * 0.01);
+    d = smax(d, -gluteCleft, H * 0.016);
 
-    // Ribcage & upper torso leaning subtly back for upright natural posture
-    const ribcage = sdEllipsoid(ax, y, z, 0, lm.spine1Y + H * 0.034, -H * 0.002, waistW * 1.1, H * 0.114, chestD * 0.95);
-    d = smin(d, ribcage, H * 0.054);
+    // 2. Waist / Abdomen (athletic straighter taper on male, softer higher waist on female)
+    const waistY = lm.spineY + H * (isMale ? 0.012 : 0.022);
+    const waist = sdEllipsoid(ax, y, z, 0, waistY, H * 0.004, waistW * 1.02, H * 0.084, chestD * 0.79);
+    d = smin(d, waist, H * (isMale ? 0.048 : 0.046));
 
-    const pec = sdEllipsoid(ax, y, z, sX * 0.34, lm.spine2Y + H * 0.012, chestD * (isCurvy ? 0.52 : 0.38), sX * 0.35, H * (isCurvy ? 0.05 : 0.044), chestD * (isCurvy ? 0.6 : 0.44));
-    d = smin(d, pec, H * 0.038);
+    // Lower torso / obliques bridge (smooth natural hip-to-rib flow on BOTH sexes!)
+    const oblique = sdRoundCone(
+      ax, y, z,
+      hX * 0.82, lm.hipsY + H * 0.03, 0,
+      ribW * 0.84, lm.spine1Y + H * 0.035, -H * 0.002,
+      waistW * (isMale ? 0.54 : 0.6), waistW * 0.58
+    );
+    d = smin(d, oblique, H * 0.048);
 
-    const lats = sdRoundCone(ax, y, z, sX * 0.36, lm.spine1Y + H * 0.02, -chestD * 0.16, sX * 0.68, sY - H * 0.02, -chestD * 0.06, H * 0.044 * buildMul, H * 0.04 * buildMul);
-    d = smin(d, lats, H * 0.048);
+    // 3. Ribcage / Upper Torso
+    const ribcage = sdEllipsoid(ax, y, z, 0, lm.spine1Y + H * 0.046, -H * 0.004, ribW, H * 0.112, chestD * 0.93);
+    d = smin(d, ribcage, H * 0.048);
 
-    // Graceful trapezius & clavicle slope (zero stiff square shoulder bar!)
-    const clavicle = sdRoundCone(ax, y, z, 0, sY + H * 0.005, H * 0.015, sX * 0.86, sY - H * 0.018, -H * 0.002, H * 0.033, H * 0.028);
-    d = smin(d, clavicle, H * 0.036);
+    if (isMale) {
+      // Natural organic fan-shaped male pectorals (ZERO rectangular bricks!)
+      const pecMain = sdEllipsoid(
+        ax, y, z,
+        sX * 0.36, lm.spine2Y + H * 0.016, chestD * 0.44,
+        sX * 0.33, H * 0.046, chestD * 0.42
+      );
+      const pecBridge = sdRoundCone(
+        ax, y, z,
+        sX * 0.24, lm.spine2Y + H * 0.012, chestD * 0.42,
+        sX * 0.78, sY - H * 0.022, chestD * 0.14,
+        H * 0.026, H * 0.022
+      );
+      d = smin(d, pecMain, H * 0.036);
+      d = smin(d, pecBridge, H * 0.032);
 
-    const trap = sdRoundCone(ax, y, z, sX * 0.6, sY - H * 0.016, -H * 0.01, neckR * 0.78, lm.neckY + H * 0.012, -H * 0.008, H * 0.031, neckR * 0.9);
-    d = smin(d, trap, H * 0.046);
+      // Very subtle sternum & linea alba shadow (soft organic planes, never harsh cuts!)
+      const sternum = sdCapsule(ax, y, z, 0, lm.spine1Y + H * 0.018, chestD * 0.98, 0, lm.spine2Y + H * 0.03, chestD * 0.96, H * 0.006);
+      d = smax(d, -sternum, H * 0.024);
+      const lineaAlba = sdCapsule(ax, y, z, 0, lm.hipsY + H * 0.055, chestD * 0.88, 0, lm.spine1Y + H * 0.02, chestD * 0.92, H * 0.005);
+      d = smax(d, -lineaAlba, H * 0.026);
+      if (isAthletic) {
+        const abUpper = sdEllipsoid(ax, y, z, H * 0.024, lm.spine1Y - H * 0.006, chestD * 0.5, H * 0.024, H * 0.032, chestD * 0.22);
+        const abLower = sdEllipsoid(ax, y, z, H * 0.022, lm.spineY + H * 0.004, chestD * 0.47, H * 0.024, H * 0.038, chestD * 0.2);
+        d = smin(d, abUpper, H * 0.028);
+        d = smin(d, abLower, H * 0.028);
+      }
+    } else {
+      // Soft natural feminine bust contour (visible natural curve in front & profile, never rigid spheres)
+      const bust = sdEllipsoid(
+        ax, y, z,
+        sX * 0.34, lm.spine2Y + H * 0.008, chestD * 0.68,
+        sX * 0.34, H * 0.052, chestD * 0.58
+      );
+      d = smin(d, bust, H * 0.036);
+    }
 
-    const neck = sdRoundCone(ax, y, z, 0, sY + H * 0.012, -H * 0.006, 0, lm.headY + H * 0.032, -H * 0.008, neckR * 1.12, neckR * 0.96);
-    d = smin(d, neck, H * 0.045);
+    // Back: Latissimus dorsi V-taper + shoulder blades (softly blended, zero armpit diamond spike!)
+    const lats = sdRoundCone(
+      ax, y, z,
+      ribW * 0.48, lm.spine1Y + H * 0.025, -chestD * 0.2,
+      sX * 0.72, sY - H * 0.026, -chestD * 0.14,
+      H * (isMale ? 0.038 : 0.03) * buildMul,
+      H * (isMale ? 0.042 : 0.032) * buildMul
+    );
+    d = smin(d, lats, H * 0.042);
 
-    const spineGroove = sdCapsule(ax, y, z, 0, lm.spineY - H * 0.015, -chestD * 1.05, 0, sY - H * 0.02, -chestD * 1.02, H * 0.016);
-    d = smax(d, -spineGroove, H * 0.024);
+    const spineGroove = sdCapsule(ax, y, z, 0, lm.hipsY + H * 0.04, -chestD * 0.96, 0, sY - H * 0.01, -chestD * 0.96, H * 0.01);
+    d = smax(d, -spineGroove, H * 0.022);
 
-    // Rounded deltoid cap -> upper arm -> bicep -> forearm -> wrist
-    const deltoid = sdEllipsoid(ax, y, z, sX * 0.92, sY - H * 0.016, -H * 0.004, armRSh * 1.04, armRSh * 1.14, armRSh * 1.02);
-    d = smin(d, deltoid, H * 0.032);
+    // 4. Clavicles & LOW Trapezius (clean natural shoulder slope!)
+    const clavicle = sdRoundCone(
+      ax, y, z,
+      H * 0.016, sY + H * 0.002, chestD * 0.28,
+      sX * 0.88, sY - H * 0.006, -H * 0.002,
+      H * (isMale ? 0.023 : 0.018),
+      H * (isMale ? 0.024 : 0.019)
+    );
+    d = smin(d, clavicle, H * 0.028);
 
-    const upperArm = sdRoundCone(ax, y, z, sX * 0.92, sY - H * 0.016, -H * 0.004, eX, eY, -H * 0.005, armRBic, armRElb);
-    d = smin(d, upperArm, H * 0.024);
+    // Trap begins gently on lower ~34% of neck
+    const trapBaseY = sY + H * (isMale ? 0.034 : 0.022);
+    const trap = sdRoundCone(
+      ax, y, z,
+      neckR * 0.9, trapBaseY, -H * 0.014,
+      sX * 0.76, sY - H * 0.006, -H * 0.01,
+      H * (isMale ? 0.018 : 0.014),
+      H * (isMale ? 0.028 : 0.02)
+    );
+    d = smin(d, trap, H * 0.026);
 
-    const midUAX = (sX * 0.92 + eX) * 0.5;
+    // 5. CLEAN UPRIGHT CYLINDRICAL NECK + SUBTLE SCM & ADAM'S APPLE
+    const neck = sdRoundCone(
+      ax, y, z,
+      0, sY - H * 0.006, neckZBase,
+      0, lm.headY + H * 0.038, neckZTop,
+      neckR * 1.05, neckR * 0.95
+    );
+    d = smin(d, neck, H * 0.022);
+
+    // Subtle sternocleidomastoid (SCM) V-cords framing the throat
+    const scm = sdRoundCone(
+      ax, y, z,
+      neckR * 0.26, sY + H * 0.008, neckR * 0.78,
+      neckR * 0.8, lm.headY + H * 0.02, -H * 0.012,
+      H * (isMale ? 0.0065 : 0.0048),
+      H * (isMale ? 0.0074 : 0.0054)
+    );
+    d = smin(d, scm, H * 0.014);
+
+    // Very subtle thyroid cartilage (Adam's apple) — smooth masculine cue, never a spike!
+    if (isMale) {
+      const adamsApple = sdEllipsoid(
+        ax, y, z,
+        0, THREE.MathUtils.lerp(sY, lm.headY, 0.56), neckR * 0.82,
+        H * 0.006, H * 0.0085, H * 0.0065
+      );
+      d = smin(d, adamsApple, H * 0.014);
+    }
+
+    // Gentle shallow suprasternal dip right between collarbones (NO deep hollow crater!)
+    const sternalNotch = sdEllipsoid(ax, y, z, 0, sY + H * 0.006, chestD * 0.56, H * 0.011, H * 0.01, H * 0.012);
+    d = smax(d, -sternalNotch, H * 0.018);
+
+    // 6. Sculpted Deltoid -> Bicep/Tricep -> Elbow -> Brachioradialis Forearm -> Solid Wrist
+    const deltoid = sdEllipsoid(ax, y, z, sX * 0.94, sY - H * 0.016, -H * 0.005, armRSh * 1.02, armRSh * 1.15, armRSh * 1.02);
+    d = smin(d, deltoid, H * 0.028);
+
+    const upperArm = sdRoundCone(ax, y, z, sX * 0.94, sY - H * 0.018, -H * 0.005, eX, eY, -H * 0.006, armRBic, armRElb);
+    d = smin(d, upperArm, H * 0.022);
+
+    const midUAX = (sX * 0.94 + eX) * 0.5;
     const midUAY = (sY + eY) * 0.5;
-    const bicep = sdEllipsoid(ax, y, z, midUAX, midUAY, H * 0.004, armRBic * 0.84, H * 0.046, armRBic * 0.88);
-    d = smin(d, bicep, H * 0.022);
+    const bicep = sdEllipsoid(ax, y, z, midUAX, midUAY, H * 0.005, armRBic * 0.86, H * 0.05, armRBic * 0.9);
+    d = smin(d, bicep, H * 0.02);
 
-    const forearm = sdRoundCone(ax, y, z, eX, eY, -H * 0.005, wX, wY, H * 0.005, armRFor, armRWr);
-    d = smin(d, forearm, H * 0.018);
+    const forearm = sdRoundCone(ax, y, z, eX, eY, -H * 0.006, wX, wY, H * 0.005, armRFor, armRWr);
+    d = smin(d, forearm, H * 0.016);
+    const fMidX = THREE.MathUtils.lerp(eX, wX, 0.28);
+    const fMidY = THREE.MathUtils.lerp(eY, wY, 0.28);
+    const brachio = sdEllipsoid(ax, y, z, fMidX, fMidY, H * 0.003, armRFor * 0.92, H * 0.036, armRFor * 0.96);
+    d = smin(d, brachio, H * 0.016);
 
-    // Harmonious continuous legs (thigh -> quad -> knee -> gastrocnemius -> ankle)
-    const thighUpper = sdRoundCone(ax, y, z, hX * 0.95, lm.hipsY - H * 0.014, 0, hX, kY, H * 0.006, thighR, kneeR);
-    d = smin(d, thighUpper, H * 0.034);
+    // 7. Continuous Sculpted Legs (Thigh/Quad -> Knee -> Gastrocnemius Calf -> Achilles -> Ankle)
+    const thighUpper = sdRoundCone(ax, y, z, hX * 0.94, lm.hipsY - H * 0.016, 0, hX, kY, H * 0.005, thighR, kneeR);
+    d = smin(d, thighUpper, H * 0.028);
 
-    const quad = sdEllipsoid(ax, y, z, hX, THREE.MathUtils.lerp(kY, lm.hipsY, 0.54), H * 0.013, thighR * 0.86, H * 0.114, thighR * 0.88);
-    d = smin(d, quad, H * 0.024);
+    const quad = sdEllipsoid(ax, y, z, hX, THREE.MathUtils.lerp(kY, lm.hipsY, 0.54), H * 0.012, thighR * 0.86, H * 0.114, thighR * 0.88);
+    d = smin(d, quad, H * 0.02);
 
-    const knee = sdEllipsoid(ax, y, z, hX, kY, H * 0.009, kneeR * 0.94, kneeR * 1.08, kneeR * 0.94);
-    d = smin(d, knee, H * 0.018);
+    const knee = sdEllipsoid(ax, y, z, hX, kY, H * 0.008, kneeR * 0.92, kneeR * 1.05, kneeR * 0.92);
+    d = smin(d, knee, H * 0.016);
 
     const calfTopY = THREE.MathUtils.lerp(aY, kY, 0.68);
-    const lowerLeg = sdRoundCone(ax, y, z, hX, kY, H * 0.004, hX, aY - H * 0.014, -H * 0.002, kneeR * 0.92, ankleR);
-    d = smin(d, lowerLeg, H * 0.02);
+    const lowerLeg = sdRoundCone(ax, y, z, hX, kY, H * 0.004, hX, aY - H * 0.01, -H * 0.002, kneeR * 0.9, ankleR);
+    d = smin(d, lowerLeg, H * 0.018);
 
-    const gastroc = sdEllipsoid(ax, y, z, hX, calfTopY, -H * 0.014, calfR * 0.88, H * 0.072, calfR * 0.98);
-    d = smin(d, gastroc, H * 0.024);
+    const gastroc = sdEllipsoid(ax, y, z, hX, calfTopY, -H * 0.013, calfR * 0.88, H * 0.072, calfR * 0.98);
+    d = smin(d, gastroc, H * 0.02);
 
-    const ankleBall = sdEllipsoid(ax, y, z, hX, aY + H * 0.004, 0, ankleR * 1.12, H * 0.016, ankleR * 1.04);
-    d = smin(d, ankleBall, H * 0.012);
+    const ankleBall = sdEllipsoid(ax, y, z, hX, aY + H * 0.004, 0, ankleR * 1.08, H * 0.015, ankleR * 1.0);
+    d = smin(d, ankleBall, H * 0.01);
 
     return d;
   };
@@ -449,7 +635,8 @@ const HAND_FINGER_DEFS: ReadonlyArray<{
 
 function buildHandGeometry(
   lm: HumanoidLandmarks,
-  side: 1 | -1
+  side: 1 | -1,
+  quality: QualityConfig
 ): { skin: THREE.BufferGeometry; nails: THREE.BufferGeometry } {
   const L = lm.handLen;
   const wrist = new THREE.Vector3(lm.wristX * side, lm.wristY, 0.005);
@@ -477,33 +664,32 @@ function buildHandGeometry(
   const handSdf = (wx: number, y: number, z: number): number => {
     const x = wx * side;
 
-    // Smooth tapered wrist bridge matching forearm radius seamlessly (no wrist bump!)
-    let d = sdRoundCone(x, y, z, -L * 0.12, 0, 0, L * 0.14, -L * 0.004, 0, L * 0.118, L * 0.122);
+    // Smooth tapered wrist bridge deeply overlapping forearm (eliminates visible wrist step crease!)
+    let d = sdRoundCone(x, y, z, -L * 0.22, 0, 0, L * 0.14, -L * 0.004, 0, L * 0.132, L * 0.126);
 
     // Flattened organic palm slab with slight natural arch
     const palmCore = sdEllipsoid(x, y, z, L * 0.29, -L * 0.006, L * 0.004, L * 0.265, L * 0.068, L * 0.2);
-    const palmMid = sdEllipsoid(x, y, z, L * 0.45, -L * 0.01, -L * 0.006, L * 0.155, L * 0.062, L * 0.228);
-    d = smin(d, palmCore, L * 0.1);
+    const palmMid = sdEllipsoid(x, y, z, L * 0.45, -L * 0.01, -L * 0.006, L * 0.155, L * 0.062, L * 0.226);
+    d = smin(d, palmCore, L * 0.105);
     d = smin(d, palmMid, L * 0.09);
 
-    // Soft palmar muscle cushions (no protruding wrist bump on pinky side!)
-    const thenar = sdEllipsoid(x, y, z, L * 0.22, -L * 0.036, L * 0.12, L * 0.135, L * 0.048, L * 0.082);
+    // Soft palmar muscle cushions (balanced thumb base)
+    const thenar = sdEllipsoid(x, y, z, L * 0.21, -L * 0.03, L * 0.105, L * 0.12, L * 0.042, L * 0.072);
     const hypothenar = sdEllipsoid(x, y, z, L * 0.29, -L * 0.028, -L * 0.12, L * 0.145, L * 0.038, L * 0.064);
     d = smin(d, thenar, L * 0.065);
     d = smin(d, hypothenar, L * 0.068);
 
     // Soft thumb web space (first dorsal interosseous muscle)
-    const thumbWeb = sdRoundCone(x, y, z, L * 0.16, -L * 0.015, L * 0.14, L * 0.31, -L * 0.016, L * 0.215, L * 0.062, L * 0.046);
+    const thumbWeb = sdRoundCone(x, y, z, L * 0.16, -L * 0.015, L * 0.13, L * 0.31, -L * 0.016, L * 0.205, L * 0.056, L * 0.044);
     d = smin(d, thumbWeb, L * 0.05);
 
-    // Subtle cupped palm hollow on underside (never bloated like a boxing glove!)
+    // Subtle cupped palm hollow on underside
     const palmHollow = sdEllipsoid(x, y, z, L * 0.34, -L * 0.095, -L * 0.01, L * 0.13, L * 0.04, L * 0.1);
     d = smax(d, -palmHollow, L * 0.042);
 
     // 5 continuous 3-phalange fingers smoothly blended into palm with soft interdigital webbing
     for (let i = 0; i < fingerChains.length; i++) {
       const fc = fingerChains[i];
-      // Subtle metacarpal bridge running along the back of the palm (zero isolated knuckle balls!)
       if (!fc.isThumb) {
         const meta = sdRoundCone(
           x, y, z,
@@ -520,29 +706,41 @@ function buildHandGeometry(
 
       let fdDist = smin(s0, s1, L * 0.016);
       fdDist = smin(fdDist, s2, L * 0.014);
-      // Natural smooth webbing join into the palm (larger k for thumb!)
       d = smin(d, fdDist, fc.isThumb ? L * 0.032 : L * 0.02);
     }
 
     return d;
   };
 
-  const minX = side === 1 ? -L * 0.14 : -L * 1.24;
-  const maxX = side === 1 ? L * 1.24 : L * 0.14;
+  const minX = side === 1 ? -L * 0.24 : -L * 1.24;
+  const maxX = side === 1 ? L * 1.24 : L * 0.24;
+  const handMin: [number, number, number] = [minX, -L * 0.24, -L * 0.34];
+  const handMax: [number, number, number] = [maxX, L * 0.14, L * 0.42];
   const skin = extractSurfaceNetsSDF(handSdf, {
-    min: [minX, -L * 0.24, -L * 0.34],
-    max: [maxX, L * 0.14, L * 0.42],
-    resolution: [26, 18, 22],
-    smoothIterations: 3,
+    min: handMin,
+    max: handMax,
+    resolution: computeAdaptiveResolution({
+      boundsSize: [handMax[0] - handMin[0], handMax[1] - handMin[1], handMax[2] - handMin[2]],
+      baseResolution: [26, 18, 22],
+      complexity: 1.12,
+      region: 'hands',
+      config: quality,
+      minAxis: 14,
+      maxAxis: 42,
+      aspectBlend: 0.18,
+    }),
+    smoothIterations: computeAdaptiveSmoothIterations(3, quality),
     uvMode: 'cylindrical',
   });
   skin.applyQuaternion(alignQ);
   skin.translate(wrist.x, wrist.y, wrist.z);
 
   // Subtle curved dorsal fingernails seated flush on each distal tip
+  const nailW = computeAdaptiveSegments(8, 'hands', quality, 5);
+  const nailH = computeAdaptiveSegments(6, 'hands', quality, 4);
   const nailParts: THREE.BufferGeometry[] = [];
   for (const fc of fingerChains) {
-    const nailGeo = new THREE.SphereGeometry(fc.r0 * 0.48, 8, 6);
+    const nailGeo = new THREE.SphereGeometry(fc.r0 * 0.48, nailW, nailH);
     nailGeo.scale(1.18, 0.22, 0.82);
     const localPos = fc.p2.clone().lerp(fc.p3, 0.65).add(new THREE.Vector3(0, fc.r0 * 0.56, 0));
     const localDir = fc.p3.clone().sub(fc.p2).normalize();
@@ -578,62 +776,81 @@ function buildHandGeometry(
 
 function buildFootGeometry(
   lm: HumanoidLandmarks,
-  side: 1 | -1
+  side: 1 | -1,
+  quality: QualityConfig
 ): { skin: THREE.BufferGeometry; nails: THREE.BufferGeometry } {
   const footLen = lm.footLen;
-  const footW = footLen * 0.38;
+  const footW = footLen * 0.4;
   const hx = lm.hipX * side;
   const aY = lm.ankleY;
 
   const toeDefs = [
-    { xOff: -0.26, len: 0.2, r: 0.115 },
-    { xOff: -0.07, len: 0.19, r: 0.088 },
-    { xOff: 0.1, len: 0.17, r: 0.082 },
-    { xOff: 0.25, len: 0.145, r: 0.074 },
-    { xOff: 0.38, len: 0.12, r: 0.066 },
+    { xOff: -0.26, len: 0.18, r: 0.145 },
+    { xOff: -0.07, len: 0.17, r: 0.12 },
+    { xOff: 0.1, len: 0.155, r: 0.112 },
+    { xOff: 0.25, len: 0.135, r: 0.104 },
+    { xOff: 0.38, len: 0.115, r: 0.095 },
   ];
 
+  // Sleek anatomical foot (natural sloping instep, solid rounded toes with zero razor fins!)
   const footSdf = (x: number, y: number, z: number): number => {
-    const heel = sdEllipsoid(x, y, z, 0, aY * 0.42, -footLen * 0.12, footW * 0.4, aY * 0.44, footLen * 0.18);
-    const instep = sdRoundCone(x, y, z, 0, aY * 1.0, -footLen * 0.02, 0, aY * 0.32, footLen * 0.34, footW * 0.34, footW * 0.46);
-    const midfoot = sdRoundCone(x, y, z, 0, aY * 0.3, -footLen * 0.08, 0, aY * 0.24, footLen * 0.34, footW * 0.36, footW * 0.47);
-    const ball = sdEllipsoid(x, y, z, 0, aY * 0.26, footLen * 0.38, footW * 0.48, aY * 0.26, footLen * 0.18);
-    let d = smin(heel, instep, footW * 0.2);
-    d = smin(d, midfoot, footW * 0.18);
-    d = smin(d, ball, footW * 0.16);
+    const heel = sdEllipsoid(x, y, z, 0, aY * 0.34, -footLen * 0.1, footW * 0.34, aY * 0.36, footLen * 0.15);
+    const ankleStem = sdRoundCone(x, y, z, 0, aY * 1.15, 0, 0, aY * 0.42, 0.005, footW * 0.27, footW * 0.32);
+    const instep = sdRoundCone(x, y, z, 0, aY * 0.62, footLen * 0.02, 0, aY * 0.26, footLen * 0.38, footW * 0.28, footW * 0.4);
+    const midfoot = sdRoundCone(x, y, z, 0, aY * 0.22, -footLen * 0.05, 0, aY * 0.2, footLen * 0.36, footW * 0.31, footW * 0.43);
+    const ball = sdEllipsoid(x, y, z, 0, aY * 0.2, footLen * 0.38, footW * 0.45, aY * 0.2, footLen * 0.16);
+    const toePad = sdEllipsoid(x, y, z, 0, aY * 0.18, footLen * 0.5, footW * 0.42, aY * 0.15, footLen * 0.1);
+    let d = smin(heel, ankleStem, footW * 0.16);
+    d = smin(d, instep, footW * 0.15);
+    d = smin(d, midfoot, footW * 0.14);
+    d = smin(d, ball, footW * 0.13);
+    d = smin(d, toePad, footW * 0.1);
 
     for (const t of toeDefs) {
       const tx = -t.xOff * footW * side;
-      const tr = footW * t.r;
+      const tr = Math.max(footW * t.r, 0.011);
       const td = sdRoundCone(
         x, y, z,
-        tx, Math.max(tr * 0.88, 0.008), footLen * 0.44,
-        tx, Math.max(tr * 0.72, 0.006), footLen * (0.44 + t.len),
-        tr * 0.92, tr * 0.74
+        tx, tr * 1.08, footLen * 0.44,
+        tx, tr * 1.02, footLen * (0.44 + t.len),
+        tr * 1.05, tr * 0.94
       );
-      d = smin(d, td, footW * 0.055);
+      d = smin(d, td, footW * 0.045);
     }
 
-    const archCut = sdEllipsoid(x, y, z, -side * footW * 0.22, -0.002, footLen * 0.1, footW * 0.3, aY * 0.14, footLen * 0.17);
-    d = smax(d, -archCut, footW * 0.08);
+    const archCut = sdEllipsoid(x, y, z, -side * footW * 0.2, -0.002, footLen * 0.1, footW * 0.24, aY * 0.09, footLen * 0.15);
+    d = smax(d, -archCut, footW * 0.06);
     d = smax(d, -y, 0.002);
     return d;
   };
 
+  const footMin: [number, number, number] = [-footW * 0.62, -0.004, -footLen * 0.32];
+  const footMax: [number, number, number] = [footW * 0.62, aY * 1.24, footLen * 0.72];
   const skin = extractSurfaceNetsSDF(footSdf, {
-    min: [-footW * 0.65, -0.004, -footLen * 0.35],
-    max: [footW * 0.65, aY * 1.32, footLen * 0.72],
-    resolution: [20, 16, 30],
-    smoothIterations: 2,
+    min: footMin,
+    max: footMax,
+    resolution: computeAdaptiveResolution({
+      boundsSize: [footMax[0] - footMin[0], footMax[1] - footMin[1], footMax[2] - footMin[2]],
+      baseResolution: [24, 20, 34],
+      complexity: 0.98,
+      region: 'secondary',
+      config: quality,
+      minAxis: 12,
+      maxAxis: 40,
+      aspectBlend: 0.2,
+    }),
+    smoothIterations: computeAdaptiveSmoothIterations(2, quality),
     uvMode: 'cylindrical',
   });
   skin.translate(hx, 0, 0);
 
+  const toeNailW = computeAdaptiveSegments(8, 'secondary', quality, 4);
+  const toeNailH = computeAdaptiveSegments(6, 'secondary', quality, 3);
   const nailParts: THREE.BufferGeometry[] = [];
   for (const t of toeDefs) {
     const tx = hx - t.xOff * footW * side;
     const tr = footW * t.r;
-    const nail = new THREE.SphereGeometry(tr * 0.54, 8, 6);
+    const nail = new THREE.SphereGeometry(tr * 0.54, toeNailW, toeNailH);
     nail.scale(0.95, 0.22, 0.88);
     nail.translate(tx, tr * 1.35, footLen * (0.44 + t.len) - tr * 0.6);
     nailParts.push(nail);
@@ -647,9 +864,10 @@ function buildFootGeometry(
  * 5. SCULPTED EAR, SOFT INTEGRATED LIPS, DENTAL ARCH & FEATHERED EYEBROWS
  * ============================================================================ */
 
-function buildSculptedEarGeometry(size: number): THREE.BufferGeometry {
+function buildSculptedEarGeometry(size: number, quality: QualityConfig): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const shell = new THREE.SphereGeometry(size * 0.34, 14, 12);
+  const earSeg = (n: number, min = 5) => computeAdaptiveSegments(n, 'secondary', quality, min);
+  const shell = new THREE.SphereGeometry(size * 0.34, earSeg(14, 8), earSeg(12, 6));
   shell.scale(0.55, 1.3, 0.34);
   parts.push(shell);
 
@@ -661,21 +879,21 @@ function buildSculptedEarGeometry(size: number): THREE.BufferGeometry {
     new THREE.Vector3(size * 0.1, -size * 0.42, 0.0),
     new THREE.Vector3(-size * 0.04, -size * 0.38, size * 0.04),
   ]);
-  parts.push(createVariableTube(helixCurve, 18, 8, (t) => Math.max(0.002, size * THREE.MathUtils.lerp(0.068, 0.095, t > 0.72 ? (t - 0.72) / 0.28 : 0.2)), true));
+  parts.push(createVariableTube(helixCurve, earSeg(18, 10), earSeg(8, 5), (t) => Math.max(0.002, size * THREE.MathUtils.lerp(0.068, 0.095, t > 0.72 ? (t - 0.72) / 0.28 : 0.2)), true));
 
   const antiCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-size * 0.02, size * 0.22, size * 0.07),
     new THREE.Vector3(size * 0.1, size * 0.16, size * 0.05),
     new THREE.Vector3(size * 0.08, -size * 0.12, size * 0.05),
   ]);
-  parts.push(createVariableTube(antiCurve, 10, 6, () => Math.max(0.002, size * 0.046), true));
+  parts.push(createVariableTube(antiCurve, earSeg(10, 6), earSeg(6, 4), () => Math.max(0.002, size * 0.046), true));
 
-  const lobe = new THREE.SphereGeometry(size * 0.135, 10, 8);
+  const lobe = new THREE.SphereGeometry(size * 0.135, earSeg(10, 6), earSeg(8, 5));
   lobe.scale(0.82, 1.05, 0.65);
   lobe.translate(size * 0.04, -size * 0.36, size * 0.02);
   parts.push(lobe);
 
-  const tragus = new THREE.SphereGeometry(size * 0.065, 8, 8);
+  const tragus = new THREE.SphereGeometry(size * 0.065, earSeg(8, 5), earSeg(8, 5));
   tragus.scale(0.7, 1.15, 0.85);
   tragus.translate(-size * 0.09, -size * 0.06, size * 0.1);
   parts.push(tragus);
@@ -690,7 +908,8 @@ function buildLipsGeometry(
   spec: CharacterSpec,
   headW: number,
   headH: number,
-  headD: number
+  headD: number,
+  quality: QualityConfig
 ): { upper: THREE.BufferGeometry; lower: THREE.BufferGeometry } {
   const m = spec.mouth;
   const mouthHalfW = headW * 0.156 * m.width * (m.shape === 'wide' ? 1.12 : 1.0);
@@ -715,13 +934,15 @@ function buildLipsGeometry(
   ]);
 
   const rMin = thickBase * 0.18;
+  const lipTubSegs = computeAdaptiveSegments(22, 'face', quality, 14);
+  const lipRadSegs = computeAdaptiveSegments(10, 'face', quality, 6);
   const upper = createVariableTube(
-    upperCurve, 22, 10,
+    upperCurve, lipTubSegs, lipRadSegs,
     (t) => Math.max(rMin, thickBase * 0.52 * Math.pow(Math.sin(t * Math.PI), 0.6)),
     true
   );
   const lower = createVariableTube(
-    lowerCurve, 22, 10,
+    lowerCurve, lipTubSegs, lipRadSegs,
     (t) => Math.max(rMin, thickBase * 0.64 * Math.pow(Math.sin(t * Math.PI), 0.52)),
     true
   );
@@ -756,31 +977,36 @@ function buildSculptedBrowGeometry(
   eyeRadius: number,
   headH: number,
   headD: number,
-  spec: CharacterSpec
+  spec: CharacterSpec,
+  quality: QualityConfig
 ): THREE.BufferGeometry {
-  const arch = spec.eyes.browArch;
-  const bThick = headH * 0.0155 * spec.eyes.browThickness;
-  const browZ = Math.max(eyeZLocal + eyeRadius * 1.72, headD * 0.448);
+  const arch = isMale(spec) ? Math.min(0.24, spec.eyes.browArch) : spec.eyes.browArch;
+  const bThick = headH * (isMale(spec) ? 0.017 : 0.0125) * spec.eyes.browThickness;
+  // Hug brow ridge directly (fixes floating horizontal dashes in profile!)
+  const browZ = Math.max(eyeZLocal + eyeRadius * 1.05, headD * (isMale(spec) ? 0.422 : 0.408));
   const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(side * (eyeX - eyeRadius * 1.15), eyeYLocal + eyeRadius * 1.38, browZ + headD * 0.008),
-    new THREE.Vector3(side * (eyeX - eyeRadius * 0.16), eyeYLocal + eyeRadius * (1.64 + arch * 0.2), browZ + headD * 0.012),
-    new THREE.Vector3(side * (eyeX + eyeRadius * 0.54), eyeYLocal + eyeRadius * (1.7 + arch * 0.32), browZ - headD * 0.018),
-    new THREE.Vector3(side * (eyeX + eyeRadius * 1.38), eyeYLocal + eyeRadius * (1.36 + arch * 0.08), browZ - headD * 0.072),
+    new THREE.Vector3(side * (eyeX - eyeRadius * 1.15), eyeYLocal + eyeRadius * (isMale(spec) ? 1.12 : 1.32), browZ + headD * 0.004),
+    new THREE.Vector3(side * (eyeX - eyeRadius * 0.14), eyeYLocal + eyeRadius * ((isMale(spec) ? 1.24 : 1.56) + arch * 0.22), browZ + headD * 0.004),
+    new THREE.Vector3(side * (eyeX + eyeRadius * 0.62), eyeYLocal + eyeRadius * ((isMale(spec) ? 1.24 : 1.62) + arch * 0.3), browZ - headD * 0.032),
+    new THREE.Vector3(side * (eyeX + eyeRadius * 1.48), eyeYLocal + eyeRadius * ((isMale(spec) ? 1.0 : 1.28) + arch * 0.08), browZ - headD * 0.095),
   ]);
   const geo = createVariableTube(
     curve,
-    18,
-    10,
-    (t) => Math.max(0.0018, bThick * THREE.MathUtils.lerp(1.0, 0.28, Math.pow(t, 1.3))),
+    computeAdaptiveSegments(18, 'face', quality, 12),
+    computeAdaptiveSegments(10, 'face', quality, 6),
+    (t) => Math.max(0.0018, bThick * THREE.MathUtils.lerp(1.0, 0.36, Math.pow(t, 1.35))),
     true
   );
-  const yCenter = eyeYLocal + eyeRadius * 1.52;
-  // Scale around (0, yCenter, browZ) so eyebrows stay flush on the brow ridge instead of pulling back into skull!
+  const yCenter = eyeYLocal + eyeRadius * 1.26;
   geo.translate(0, -yCenter, -browZ);
-  geo.scale(1, 0.65, 0.72);
+  geo.scale(1, 0.58, 0.45);
   geo.translate(0, yCenter, browZ);
   geo.computeVertexNormals();
   return geo;
+}
+
+function isMale(spec: CharacterSpec): boolean {
+  return resolveBodyGender(spec) === 'male';
 }
 
 /* ============================================================================
@@ -794,7 +1020,8 @@ function attachAccessories(
   headH: number,
   headD: number,
   matEngine: MaterialEngine,
-  headLocalOffset: number
+  headLocalOffset: number,
+  quality: QualityConfig
 ): THREE.Group[] {
   const created: THREE.Group[] = [];
   const headBone = rig.bonesByName.get('Head')!;
@@ -802,17 +1029,18 @@ function attachAccessories(
   const eyeYLocal = headLocalOffset + headH * 0.505 + spec.eyes.verticalOffset;
   const eyeZLocal = headD * 0.422;
   const eyeX = headW * 0.194 * spec.eyes.spacing;
+  const accSeg = (n: number, min = 8) => computeAdaptiveSegments(n, 'secondary', quality, min);
 
   if (spec.clothing.accessories.includes('glasses')) {
     const g = new THREE.Group();
     g.name = 'AccessoryGlasses';
-    const frameMat = matEngine.createMaterial('metal', spec.clothing.accessoryColor, { roughness: 0.22, metalness: 0.9 });
-    const lensMat = matEngine.createMaterial('glass', '#dbeafe');
+    const frameMat = matEngine.createMaterial('metal', spec.clothing.accessoryColor, { roughness: 0.22, metalness: 0.9, textureSize: quality.textureSize });
+    const lensMat = matEngine.createMaterial('glass', '#dbeafe', { textureSize: quality.textureSize });
     for (const s of [-1, 1]) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(headW * 0.118, headW * 0.01, 10, 24), frameMat);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(headW * 0.118, headW * 0.01, accSeg(10, 6), accSeg(24, 14)), frameMat);
       ring.position.set(s * eyeX, eyeYLocal, eyeZLocal + headD * 0.045);
       g.add(ring);
-      const lens = new THREE.Mesh(new THREE.CircleGeometry(headW * 0.112, 24), lensMat);
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(headW * 0.112, accSeg(24, 12)), lensMat);
       lens.position.set(s * eyeX, eyeYLocal, eyeZLocal + headD * 0.045);
       g.add(lens);
       const temple = new THREE.Mesh(new THREE.BoxGeometry(headW * 0.01, headW * 0.014, headD * 0.48), frameMat);
@@ -829,13 +1057,13 @@ function attachAccessories(
   if (spec.clothing.accessories.includes('cap')) {
     const g = new THREE.Group();
     g.name = 'AccessoryCap';
-    const capMat = matEngine.createMaterial('fabric', spec.clothing.accessoryColor);
-    const crown = new THREE.Mesh(new THREE.SphereGeometry(headW * 0.54, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.52), capMat);
+    const capMat = matEngine.createMaterial('fabric', spec.clothing.accessoryColor, { textureSize: quality.textureSize });
+    const crown = new THREE.Mesh(new THREE.SphereGeometry(headW * 0.54, accSeg(24, 14), accSeg(16, 8), 0, Math.PI * 2, 0, Math.PI * 0.52), capMat);
     crown.scale.set(1.0, (headH / headW) * 0.65, (headD / headW) * 1.04);
     crown.position.set(0, headLocalOffset + headH * 0.64, -headD * 0.04);
     crown.castShadow = true;
     g.add(crown);
-    const visor = new THREE.Mesh(new THREE.CylinderGeometry(headW * 0.44, headW * 0.48, headH * 0.025, 20, 1, false, -Math.PI * 0.42, Math.PI * 0.84), capMat);
+    const visor = new THREE.Mesh(new THREE.CylinderGeometry(headW * 0.44, headW * 0.48, headH * 0.025, accSeg(20, 10), 1, false, -Math.PI * 0.42, Math.PI * 0.84), capMat);
     visor.position.set(0, headLocalOffset + headH * 0.68, headD * 0.25);
     visor.rotation.x = 0.08;
     visor.castShadow = true;
@@ -847,8 +1075,8 @@ function attachAccessories(
   if (spec.clothing.accessories.includes('necklace')) {
     const g = new THREE.Group();
     g.name = 'AccessoryNecklace';
-    const chainMat = matEngine.createMaterial('metal', '#d4af37', { roughness: 0.2, metalness: 0.96 });
-    const torus = new THREE.Mesh(new THREE.TorusGeometry(headW * 0.42, headW * 0.013, 10, 28), chainMat);
+    const chainMat = matEngine.createMaterial('metal', '#d4af37', { roughness: 0.2, metalness: 0.96, textureSize: quality.textureSize });
+    const torus = new THREE.Mesh(new THREE.TorusGeometry(headW * 0.42, headW * 0.013, accSeg(10, 6), accSeg(28, 16)), chainMat);
     torus.rotation.x = Math.PI * 0.42;
     torus.position.set(0, headH * 0.34, headD * 0.14);
     g.add(torus);
@@ -865,7 +1093,8 @@ function attachAccessories(
 
 export function buildCharacterModel(
   spec: CharacterSpec,
-  matEngine: MaterialEngine
+  matEngine: MaterialEngine,
+  quality: QualityConfig = DEFAULT_QUALITY_CONFIG
 ): BuiltCharacter {
   const root = new THREE.Group();
   root.name = `Character_${spec.name.replace(/\s+/g, '_')}`;
@@ -875,20 +1104,48 @@ export function buildCharacterModel(
   const rig = createHumanoidSkeleton(lm);
   root.add(rig.rootBone);
 
-  const headUnit = (H / 7.45) * spec.body.headScale;
+  const gender = resolveBodyGender(spec);
+  const maleChar = gender === 'male';
+  const headDivisor = maleChar ? 7.35 : gender === 'female' ? 7.25 : 7.3;
+  const headUnit = (H / headDivisor) * spec.body.headScale;
   const headH = headUnit * spec.head.height;
-  const headW = headUnit * 0.72 * spec.head.width;
-  const headD = headUnit * 0.83 * spec.head.depth;
+  const headW = headUnit * (maleChar ? 0.74 : 0.71) * spec.head.width;
+  const headD = headUnit * (maleChar ? 0.86 : 0.82) * spec.head.depth;
+  const texSize = quality.textureSize;
 
-  const skinMat = matEngine.createMaterial('skin', spec.body.skinColor, { roughness: Math.max(0.58, spec.body.skinRoughness) });
-  // Gently blend lip color into skin tone so lips integrate naturally instead of looking painted/plastic
-  const naturalLipHex = `#${new THREE.Color(spec.body.skinColor).lerp(new THREE.Color(spec.mouth.lipColor), 0.72).getHexString()}`;
-  const lipMat = matEngine.createMaterial('skin', naturalLipHex, { roughness: 0.5, clearcoat: 0.08, normalScale: 0.06 });
-  const lidMat = matEngine.createMaterial('skin', `#${new THREE.Color(spec.body.skinColor).multiplyScalar(0.9).getHexString()}`, { roughness: Math.min(1, spec.body.skinRoughness + 0.08), normalScale: 0.05 });
-  const nailColor = new THREE.Color(spec.body.skinColor).lerp(new THREE.Color('#f4dfd6'), 0.38);
-  const nailMat = matEngine.createMaterial('skin', `#${nailColor.getHexString()}`, { roughness: 0.28, clearcoat: 0.45, normalScale: 0.03 });
-  const browMat = matEngine.createMaterial('hair', spec.eyes.browColor, { roughness: 0.88, metalness: 0.0, clearcoat: 0.0, normalScale: 0.2 });
-  const irisTex = matEngine.getIrisTexture(spec.eyes.color);
+  // Matte-velvet realistic human skin (eliminates oily plastic chocolate shine!)
+  const skinMat = matEngine.createMaterial('skin', spec.body.skinColor, {
+    roughness: Math.max(0.68, spec.body.skinRoughness),
+    clearcoat: 0.0,
+    sheen: 0.12,
+    textureSize: texSize,
+  });
+  const baseSkinCol = new THREE.Color(spec.body.skinColor);
+  const naturalLipTarget = baseSkinCol.clone().multiplyScalar(0.76).lerp(new THREE.Color(spec.mouth.lipColor), maleChar ? 0.38 : 0.62);
+  const naturalLipHex = `#${naturalLipTarget.getHexString()}`;
+  const lipMat = matEngine.createMaterial('skin', naturalLipHex, {
+    roughness: maleChar ? 0.58 : 0.46,
+    clearcoat: maleChar ? 0.04 : 0.12,
+    normalScale: 0.05,
+    textureSize: texSize,
+  });
+  const lidMat = matEngine.createMaterial('skin', `#${new THREE.Color(spec.body.skinColor).multiplyScalar(0.88).getHexString()}`, {
+    roughness: 0.68,
+    clearcoat: 0.0,
+    normalScale: 0.04,
+    textureSize: texSize,
+  });
+  const nailColor = new THREE.Color(spec.body.skinColor).lerp(new THREE.Color('#f4dfd6'), 0.36);
+  const nailMat = matEngine.createMaterial('skin', `#${nailColor.getHexString()}`, { roughness: 0.32, clearcoat: 0.35, normalScale: 0.03, textureSize: texSize });
+  const browMat = matEngine.createMaterial('hair', spec.eyes.browColor, {
+    roughness: 0.94,
+    metalness: 0.0,
+    clearcoat: 0.0,
+    sheen: 0.0,
+    normalScale: 0.12,
+    textureSize: texSize,
+  });
+  const irisTex = matEngine.getIrisTexture(spec.eyes.color, texSize);
   const eyeMat = new THREE.MeshStandardMaterial({ map: irisTex, roughness: 0.16, metalness: 0.0 });
   const corneaMat = new THREE.MeshPhysicalMaterial({
     color: '#ffffff', transparent: true, opacity: 0.14, roughness: 0.04, clearcoat: 0.9, clearcoatRoughness: 0.04, depthWrite: false,
@@ -897,19 +1154,30 @@ export function buildCharacterModel(
   // --- 1. SEAMLESS BODY SDF (Shared with ClothingEngine) ---
   const bodySdf = createBodySdf(spec, lm);
   const maxBodyX = Math.max(lm.wristX + H * 0.055, lm.shoulderX + H * 0.095);
+  const bodyMin: [number, number, number] = [-maxBodyX, lm.ankleY - H * 0.02, -H * 0.16];
+  const bodyMax: [number, number, number] = [maxBodyX, lm.headY + H * 0.03, H * 0.16];
   const coreBodyGeo = extractSurfaceNetsSDF(bodySdf, {
-    min: [-maxBodyX, lm.ankleY - H * 0.02, -H * 0.16],
-    max: [maxBodyX, lm.headY + H * 0.03, H * 0.16],
-    resolution: [42, 60, 22],
+    min: bodyMin,
+    max: bodyMax,
+    resolution: computeAdaptiveResolution({
+      boundsSize: [bodyMax[0] - bodyMin[0], bodyMax[1] - bodyMin[1], bodyMax[2] - bodyMin[2]],
+      baseResolution: [42, 60, 22],
+      complexity: spec.body.build === 'athletic' || spec.body.build === 'curvy' ? 1.04 : 0.96,
+      region: 'body',
+      config: quality,
+      minAxis: 14,
+      maxAxis: 72,
+      aspectBlend: 0.12,
+    }),
     mirrorX: true,
-    smoothIterations: 4,
+    smoothIterations: computeAdaptiveSmoothIterations(4, quality),
     uvMode: 'cylindrical',
   });
 
-  const handL = buildHandGeometry(lm, 1);
-  const handR = buildHandGeometry(lm, -1);
-  const footL = buildFootGeometry(lm, 1);
-  const footR = buildFootGeometry(lm, -1);
+  const handL = buildHandGeometry(lm, 1, quality);
+  const handR = buildHandGeometry(lm, -1, quality);
+  const footL = buildFootGeometry(lm, 1, quality);
+  const footR = buildFootGeometry(lm, -1, quality);
 
   const nonFingerBones = Array.from(rig.bonesByName.keys()).filter(
     (n) => !n.includes('HandThumb') && !n.includes('HandIndex') && !n.includes('HandMiddle') && !n.includes('HandRing') && !n.includes('HandPinky')
@@ -950,11 +1218,11 @@ export function buildCharacterModel(
   addSkinnedPart('RightToeNails', footR.nails, nailMat);
 
   // --- 2. REFINED HEAD SDF + 21 MORPH TARGETS ---
-  const headBaseY = H - headUnit;
-  const headGeo = buildSculptedHeadSDF(spec, headW, headH, headD);
+  const headBaseY = H - headH;
+  const headGeo = buildSculptedHeadSDF(spec, headW, headH, headD, quality);
   headGeo.translate(0, headBaseY, 0);
 
-  const mouthY = headBaseY + headH * 0.245 + spec.mouth.verticalOffset;
+  const mouthY = headBaseY + headH * 0.242 + spec.mouth.verticalOffset;
   const morphInfo = generateFaceMorphTargets(headGeo, {
     headWidth: headW,
     headHeight: headH,
@@ -963,7 +1231,7 @@ export function buildCharacterModel(
     mouthZ: headD * 0.41,
     eyeY: lm.eyeY,
     eyeX: lm.eyeX,
-    browY: lm.eyeY + headH * 0.085,
+    browY: lm.eyeY + headH * 0.075,
     cheekY: headBaseY + headH * 0.39,
   });
 
@@ -980,82 +1248,97 @@ export function buildCharacterModel(
   const headBone = rig.bonesByName.get('Head')!;
   const headLocalOffset = headBaseY - lm.headY;
 
-  // Soft integrated vermilion lip overlays seated cleanly on sculpted lip ridge
-  const { upper: uLipGeo, lower: lLipGeo } = buildLipsGeometry(spec, headW, headH, headD);
+  // Soft closed vermilion lip overlays seated flush over sculpted lip mounds (zero teeth peeking at rest!)
+  const { upper: uLipGeo, lower: lLipGeo } = buildLipsGeometry(spec, headW, headH, headD, quality);
   const upperLip = new THREE.Mesh(uLipGeo, lipMat);
   upperLip.name = 'UpperLip';
-  upperLip.position.set(0, headLocalOffset + headH * 0.252 + spec.mouth.verticalOffset, headD * 0.415);
+  upperLip.position.set(0, headLocalOffset + headH * 0.25 + spec.mouth.verticalOffset, headD * 0.43);
   headBone.add(upperLip);
 
   const lowerLip = new THREE.Mesh(lLipGeo, lipMat);
   lowerLip.name = 'LowerLip';
-  lowerLip.position.set(0, headLocalOffset + headH * 0.237 + spec.mouth.verticalOffset, headD * 0.412);
+  lowerLip.position.set(0, headLocalOffset + headH * 0.236 + spec.mouth.verticalOffset, headD * 0.426);
   headBone.add(lowerLip);
 
-  // Oral cavity, dental arches & tongue
+  // Oral cavity, dental arches & tongue recessed cleanly BEHIND the closed lips (visible when jaw opens!)
   const cavityMat = new THREE.MeshStandardMaterial({ color: '#240b10', roughness: 0.94 });
-  const cavity = new THREE.Mesh(new THREE.SphereGeometry(headW * 0.132, 16, 12), cavityMat);
-  cavity.scale.set(1.18, 0.52, 0.7);
+  const cavity = new THREE.Mesh(
+    new THREE.SphereGeometry(headW * 0.132, computeAdaptiveSegments(14, 'secondary', quality, 8), computeAdaptiveSegments(10, 'secondary', quality, 6)),
+    cavityMat
+  );
+  cavity.scale.set(1.16, 0.52, 0.65);
   cavity.position.set(0, headLocalOffset + headH * 0.238 + spec.mouth.verticalOffset, headD * 0.295);
   headBone.add(cavity);
 
-  const teethMat = new THREE.MeshStandardMaterial({ color: '#f1ede4', roughness: 0.26 });
+  const teethMat = new THREE.MeshStandardMaterial({ color: '#ebe6dc', roughness: 0.3 });
   const upperTeeth = new THREE.Mesh(buildDentalArchGeometry(headW, headH, 8, true), teethMat);
-  upperTeeth.position.set(0, headLocalOffset + headH * 0.25 + spec.mouth.verticalOffset, headD * 0.288);
+  upperTeeth.position.set(0, headLocalOffset + headH * 0.25 + spec.mouth.verticalOffset, headD * 0.292);
   headBone.add(upperTeeth);
 
   const lowerTeethGroup = new THREE.Group();
   lowerTeethGroup.name = 'LowerTeeth';
-  lowerTeethGroup.position.set(0, headLocalOffset + headH * 0.228 + spec.mouth.verticalOffset, headD * 0.285);
+  lowerTeethGroup.position.set(0, headLocalOffset + headH * 0.228 + spec.mouth.verticalOffset, headD * 0.288);
   lowerTeethGroup.add(new THREE.Mesh(buildDentalArchGeometry(headW, headH, 8, false), teethMat));
   headBone.add(lowerTeethGroup);
 
-  const tongueMat = new THREE.MeshStandardMaterial({ color: '#b05560', roughness: 0.46 });
-  const tongueMesh = new THREE.Mesh(new THREE.SphereGeometry(headW * 0.074, 12, 10), tongueMat);
-  tongueMesh.scale.set(1.1, 0.32, 1.3);
-  tongueMesh.position.set(0, headLocalOffset + headH * 0.222 + spec.mouth.verticalOffset, headD * 0.305);
+  const tongueMat = new THREE.MeshStandardMaterial({ color: '#a84f5a', roughness: 0.52 });
+  const tongueMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(headW * 0.072, computeAdaptiveSegments(12, 'secondary', quality, 8), computeAdaptiveSegments(8, 'secondary', quality, 6)),
+    tongueMat
+  );
+  tongueMesh.scale.set(1.08, 0.32, 1.24);
+  tongueMesh.position.set(0, headLocalOffset + headH * 0.224 + spec.mouth.verticalOffset, headD * 0.312);
   headBone.add(tongueMesh);
 
-  // Sculpted ears
-  const earGeo = buildSculptedEarGeometry(headH * 0.19 * spec.head.earSize);
+  // Sculpted ears seated clearly proud of the temporal skull plane
+  const earGeo = buildSculptedEarGeometry(headH * 0.205 * spec.head.earSize, quality);
   for (const s of [-1, 1]) {
     const ear = new THREE.Mesh(earGeo, skinMat);
     ear.name = s > 0 ? 'LeftEar' : 'RightEar';
-    ear.position.set(s * headW * 0.48, headLocalOffset + headH * 0.45, -headD * 0.048);
-    ear.rotation.y = s * (0.28 + spec.head.earAngle * 0.4);
-    ear.rotation.z = s * -0.05;
+    ear.position.set(s * headW * 0.485, headLocalOffset + headH * 0.44, -headD * 0.058);
+    ear.rotation.y = s * (0.28 + spec.head.earAngle * 0.34);
+    ear.rotation.z = s * -0.06;
     ear.castShadow = true;
     headBone.add(ear);
   }
 
-  // Balanced recessed eyes + closely hugging eyelids + feathered eyebrows
+  // Realistic recessed eyes with calm focused natural eyelids (grazes top ~22% of iris, zero shocked stare!)
   const eyeRadius =
     headW *
-    0.068 *
-    THREE.MathUtils.clamp(spec.eyes.size, 0.85, 1.06) *
-    (spec.eyes.shape === 'wide' ? 1.05 : spec.eyes.shape === 'narrow' ? 0.9 : 1.0);
-  const eyeYLocal = headLocalOffset + headH * 0.505 + spec.eyes.verticalOffset;
-  const eyeZLocal = headD * 0.345;
+    (maleChar ? 0.062 : 0.067) *
+    THREE.MathUtils.clamp(spec.eyes.size, 0.88, 1.06) *
+    (spec.eyes.shape === 'wide' ? 1.04 : spec.eyes.shape === 'narrow' ? 0.92 : 1.0);
+  const eyeYLocal = headLocalOffset + headH * (maleChar ? 0.515 : 0.505) + spec.eyes.verticalOffset;
+  const eyeZLocal = headD * 0.352;
   const eyeX = lm.eyeX;
 
-  const baseLidX = spec.eyes.shape === 'hooded' ? -0.24 : -0.34;
+  // Sweet-spot eyelid opening: calm, confident, alive human gaze
+  const baseLidX = maleChar
+    ? (spec.eyes.shape === 'hooded' ? -0.26 : -0.34)
+    : (spec.eyes.shape === 'hooded' ? -0.32 : -0.4);
   const makeEye = (side: 1 | -1) => {
     const grp = new THREE.Group();
     grp.name = side === 1 ? 'EyeLeft' : 'EyeRight';
     grp.position.set(side * eyeX, eyeYLocal, eyeZLocal);
 
-    const ball = new THREE.Mesh(new THREE.SphereGeometry(eyeRadius, 24, 18), eyeMat);
+    const ball = new THREE.Mesh(
+      new THREE.SphereGeometry(eyeRadius, computeAdaptiveSegments(24, 'face', quality, 16), computeAdaptiveSegments(18, 'face', quality, 12)),
+      eyeMat
+    );
     ball.rotation.y = -Math.PI / 2;
     grp.add(ball);
 
-    const cornea = new THREE.Mesh(new THREE.SphereGeometry(eyeRadius * 1.04, 20, 14), corneaMat);
+    const cornea = new THREE.Mesh(
+      new THREE.SphereGeometry(eyeRadius * 1.04, computeAdaptiveSegments(20, 'face', quality, 12), computeAdaptiveSegments(14, 'face', quality, 10)),
+      corneaMat
+    );
     cornea.renderOrder = 2;
     grp.add(cornea);
     headBone.add(grp);
 
-    const lidScale = spec.eyes.shape === 'almond' ? 1.12 : spec.eyes.shape === 'hooded' ? 1.15 : 1.06;
+    const lidScale = spec.eyes.shape === 'almond' ? 1.15 : spec.eyes.shape === 'hooded' ? 1.16 : 1.08;
     const lidTop = new THREE.Mesh(
-      new THREE.SphereGeometry(eyeRadius * 1.12, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      new THREE.SphereGeometry(eyeRadius * 1.13, computeAdaptiveSegments(20, 'face', quality, 12), computeAdaptiveSegments(12, 'face', quality, 8), 0, Math.PI * 2, 0, Math.PI * 0.5),
       lidMat
     );
     lidTop.position.set(side * eyeX, eyeYLocal, eyeZLocal);
@@ -1064,16 +1347,16 @@ export function buildCharacterModel(
     headBone.add(lidTop);
 
     const lidBot = new THREE.Mesh(
-      new THREE.SphereGeometry(eyeRadius * 1.11, 20, 12, 0, Math.PI * 2, Math.PI * 0.54, Math.PI * 0.46),
+      new THREE.SphereGeometry(eyeRadius * 1.11, computeAdaptiveSegments(20, 'face', quality, 12), computeAdaptiveSegments(12, 'face', quality, 8), 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
       skinMat
     );
     lidBot.position.set(side * eyeX, eyeYLocal, eyeZLocal);
-    lidBot.rotation.x = 0.28;
-    lidBot.scale.set(lidScale, 1, 1.06);
+    lidBot.rotation.x = 0.22;
+    lidBot.scale.set(lidScale, 1, 1.05);
     headBone.add(lidBot);
 
     const browMesh = new THREE.Mesh(
-      buildSculptedBrowGeometry(side, eyeX, eyeYLocal, eyeZLocal, eyeRadius, headH, headD, spec),
+      buildSculptedBrowGeometry(side, eyeX, eyeYLocal, eyeZLocal, eyeRadius, headH, headD, spec, quality),
       browMat
     );
     browMesh.name = side === 1 ? 'BrowLeft' : 'BrowRight';
@@ -1084,26 +1367,26 @@ export function buildCharacterModel(
   const eyeL = makeEye(1);
   const eyeR = makeEye(-1);
 
-  const lashMat = new THREE.MeshStandardMaterial({ color: '#1b1615', roughness: 0.78 });
+  const lashMat = new THREE.MeshStandardMaterial({ color: '#141110', roughness: 0.9 });
   for (const s of [1, -1]) {
     const lash = new THREE.Mesh(
-      new THREE.TorusGeometry(eyeRadius * 1.08, eyeRadius * 0.056, 6, 18, Math.PI * 0.84),
+      new THREE.TorusGeometry(eyeRadius * 1.09, eyeRadius * 0.052, computeAdaptiveSegments(6, 'face', quality, 4), computeAdaptiveSegments(18, 'face', quality, 12), Math.PI * 0.84),
       lashMat
     );
-    lash.position.set(s * eyeX, eyeYLocal + eyeRadius * 0.14, eyeZLocal + eyeRadius * 0.44);
-    lash.rotation.set(0.18, 0, Math.PI * 0.08);
+    lash.position.set(s * eyeX, eyeYLocal + eyeRadius * 0.12, eyeZLocal + eyeRadius * 0.42);
+    lash.rotation.set(0.14, 0, Math.PI * 0.08);
     headBone.add(lash);
   }
 
   // --- 3. VOLUMETRIC HAIR ENGINE ---
-  const hairGroup = buildHairGroup(spec, headW, headH, headD, matEngine);
+  const hairGroup = buildHairGroup(spec, headW, headH, headD, matEngine, quality);
   hairGroup.position.set(0, headLocalOffset, 0);
   headBone.add(hairGroup);
 
   // --- 4. GRAVITY-DRAPED CLOTHING ENGINE & ACCESSORIES ---
-  const { group: clothingGroup, skinned: clothSkinned } = buildClothingParts(spec, lm, rig, matEngine, bodySdf);
+  const { group: clothingGroup, skinned: clothSkinned } = buildClothingParts(spec, lm, rig, matEngine, bodySdf, quality);
   root.add(clothingGroup);
-  const accGroups = attachAccessories(spec, rig, headW, headH, headD, matEngine, headLocalOffset);
+  const accGroups = attachAccessories(spec, rig, headW, headH, headD, matEngine, headLocalOffset, quality);
 
   const skinnedMeshes: THREE.SkinnedMesh[] = [bodyMesh, headMesh, ...extremitySkinned, ...clothSkinned];
   const morphMeshes: THREE.Mesh[] = [headMesh];

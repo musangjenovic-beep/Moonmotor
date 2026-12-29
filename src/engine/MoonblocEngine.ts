@@ -16,6 +16,11 @@ import { sampleLipSyncAt, textToLipSync } from './FacialEngine';
 import { inspectCharacter } from './InspectionEngine';
 import { exportObjectToGLB, triggerBlobDownload } from './Exporter';
 import { MaterialEngine } from './MaterialEngine';
+import {
+  resolveQualityConfig,
+  type QualityConfig,
+  type QualityProfileName,
+} from './QualityProfile';
 import { DEMO_CHARACTER_PRESETS } from './presets';
 import { resetSkeletonPose, solveTwoBoneIK } from './SkeletonEngine';
 import {
@@ -55,17 +60,35 @@ export class CharacterInstance {
   private blinkTimer = 2.4;
   private blinkProgress = 0;
   private parentContainer: THREE.Group;
+  private qualityConfig: QualityConfig;
 
-  constructor(spec: CharacterSpec, matEngine: MaterialEngine) {
+  constructor(spec: CharacterSpec, matEngine: MaterialEngine, qualityConfig?: QualityConfig) {
     this.spec = deepMerge(spec, {});
     this.matEngine = matEngine;
+    this.qualityConfig = qualityConfig ?? resolveQualityConfig('auto');
     this.parentContainer = new THREE.Group();
     this.parentContainer.name = `MoonblocCharacter_${spec.id}`;
-    this.built = buildCharacterModel(this.spec, this.matEngine);
+    this.built = buildCharacterModel(this.spec, this.matEngine, this.qualityConfig);
     this.parentContainer.add(this.built.root);
     this.mixer = new THREE.AnimationMixer(this.built.root);
     this.clips = buildCharacterAnimationClips(this.built.rig);
     this.animate('idle', { fadeDuration: 0 });
+  }
+
+  getQualityConfig(): QualityConfig {
+    return { ...this.qualityConfig, regionScale: { ...this.qualityConfig.regionScale } };
+  }
+
+  setQualityProfile(profile: QualityProfileName, isSoftwareGl = false): this {
+    this.qualityConfig = resolveQualityConfig(profile, isSoftwareGl);
+    this.rebuild();
+    return this;
+  }
+
+  setQualityConfig(config: QualityConfig): this {
+    this.qualityConfig = { ...config, regionScale: { ...config.regionScale } };
+    this.rebuild();
+    return this;
   }
 
   getObject3D(): THREE.Group {
@@ -120,7 +143,7 @@ export class CharacterInstance {
     this.parentContainer.remove(this.built.root);
     this.built.dispose();
 
-    this.built = buildCharacterModel(this.spec, this.matEngine);
+    this.built = buildCharacterModel(this.spec, this.matEngine, this.qualityConfig);
     this.parentContainer.add(this.built.root);
     this.mixer = new THREE.AnimationMixer(this.built.root);
     this.clips = buildCharacterAnimationClips(this.built.rig);
@@ -341,18 +364,61 @@ export class CharacterInstance {
     return inspectCharacter(this.built, this.spec.name);
   }
 
-  async exportGLB(options: { binary?: boolean; download?: boolean; filename?: string } = {}): Promise<Blob> {
+  async exportGLB(options: {
+    binary?: boolean;
+    download?: boolean;
+    filename?: string;
+    /** Rebuild a temporary maximum-quality model for export without slowing the live viewport */
+    maxQuality?: boolean;
+    /** Optional explicit quality profile override for export */
+    qualityProfile?: QualityProfileName;
+    /** Preserve the current facial expression / visemes on exported mesh */
+    preserveFacialState?: boolean;
+  } = {}): Promise<Blob> {
     const binary = options.binary ?? true;
-    const blob = await exportObjectToGLB(this.built.root, {
-      binary,
-      animations: Object.values(this.clips),
-    });
-    if (options.download !== false) {
-      const ext = binary ? 'glb' : 'gltf';
-      const safeName = this.spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-      triggerBlobDownload(blob, options.filename ?? `${safeName}.${ext}`);
+    const requestedProfile = options.maxQuality ? 'max' : options.qualityProfile;
+    const shouldRebuildForExport =
+      requestedProfile !== undefined &&
+      resolveQualityConfig(requestedProfile).profile !== this.qualityConfig.profile;
+
+    let tempBuilt: BuiltCharacter | null = null;
+    try {
+      const exportConfig = requestedProfile
+        ? resolveQualityConfig(requestedProfile)
+        : this.qualityConfig;
+      const targetRoot = shouldRebuildForExport
+        ? (() => {
+            tempBuilt = buildCharacterModel(this.spec, this.matEngine, exportConfig);
+            if (options.preserveFacialState) {
+              applyFacialInfluences(
+                tempBuilt,
+                this.facialState.influences,
+                this.facialState.eyeLookX,
+                this.facialState.eyeLookY
+              );
+            }
+            return tempBuilt.root;
+          })()
+        : this.built.root;
+      const exportClips = tempBuilt
+        ? Object.values(buildCharacterAnimationClips(tempBuilt.rig))
+        : Object.values(this.clips);
+
+      const blob = await exportObjectToGLB(targetRoot, {
+        binary,
+        animations: exportClips,
+        maxQuality: options.maxQuality,
+      });
+      if (options.download !== false) {
+        const ext = binary ? 'glb' : 'gltf';
+        const safeName = this.spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+        const suffix = options.maxQuality ? '_max' : '';
+        triggerBlobDownload(blob, options.filename ?? `${safeName}${suffix}.${ext}`);
+      }
+      return blob;
+    } finally {
+      tempBuilt?.dispose();
     }
-    return blob;
   }
 
   dispose(): void {
@@ -364,21 +430,50 @@ export class CharacterInstance {
 export class MoonblocEngine {
   public readonly materials = new MaterialEngine();
   private activeCharacter: CharacterInstance | null = null;
+  private isSoftwareGl = false;
+  private qualityProfile: QualityProfileName = 'auto';
 
   configureRenderer(maxAnisotropy: number, isSoftwareGl: boolean): void {
+    this.isSoftwareGl = isSoftwareGl;
     this.materials.setRendererCapabilities(maxAnisotropy, isSoftwareGl);
+    const resolved = this.getResolvedQualityConfig();
+    this.materials.setTextureResolution(resolved.textureSize);
   }
 
-  createCharacter(spec?: DeepPartial<CharacterSpec>): CharacterInstance {
+  getQualityProfile(): QualityProfileName {
+    return this.qualityProfile;
+  }
+
+  getResolvedQualityConfig(): QualityConfig {
+    return resolveQualityConfig(this.qualityProfile, this.isSoftwareGl);
+  }
+
+  setQualityProfile(profile: QualityProfileName, rebuildActive = true): QualityConfig {
+    this.qualityProfile = profile;
+    const resolved = this.getResolvedQualityConfig();
+    this.materials.setTextureResolution(resolved.textureSize);
+    if (rebuildActive && this.activeCharacter) {
+      this.activeCharacter.setQualityConfig(resolved);
+    }
+    return resolved;
+  }
+
+  createCharacter(spec?: DeepPartial<CharacterSpec>, qualityProfile?: QualityProfileName): CharacterInstance {
     const base = DEMO_CHARACTER_PRESETS[0];
     const merged = spec ? deepMerge(base, spec) : deepMerge(base, {});
-    const instance = new CharacterInstance(merged, this.materials);
+    const resolved = qualityProfile
+      ? resolveQualityConfig(qualityProfile, this.isSoftwareGl)
+      : this.getResolvedQualityConfig();
+    const instance = new CharacterInstance(merged, this.materials, resolved);
     this.activeCharacter = instance;
     return instance;
   }
 
-  createObject(spec: ObjectSpec): THREE.Group {
-    return buildObjectModel(spec, this.materials);
+  createObject(spec: ObjectSpec, qualityProfile?: QualityProfileName): THREE.Group {
+    const resolved = qualityProfile
+      ? resolveQualityConfig(qualityProfile, this.isSoftwareGl)
+      : this.getResolvedQualityConfig();
+    return buildObjectModel(spec, this.materials, resolved);
   }
 
   createObjectByCategory(
@@ -475,6 +570,7 @@ export class MoonblocEngine {
             body: {
               type: 'object',
               properties: {
+                gender: { type: 'string', enum: ['male', 'female', 'neutral'], description: 'Dimorphisme anatomique homme/femme.' },
                 height: { type: 'number', description: 'Taille en mètres (1.15 à 2.05).' },
                 build: { type: 'string', enum: ['slim', 'average', 'athletic', 'curvy', 'broad'] },
                 shoulderWidth: { type: 'number', description: '0.8 à 1.25' },

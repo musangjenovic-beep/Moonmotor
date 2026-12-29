@@ -10,11 +10,27 @@ export type MouthShape = 'neutral' | 'full' | 'thin' | 'wide' | 'cupid';
 export type HairStyle =
   | 'none'
   | 'short_straight'
+  | 'wavy'
+  | 'bangs'
+  | 'messy'
   | 'long_straight'
   | 'curly'
   | 'afro'
   | 'braids'
   | 'dreadlocks';
+
+export type AgeGroup =
+  | 'infant'
+  | 'baby'
+  | 'toddler'
+  | 'child'
+  | 'preteen'
+  | 'teen'
+  | 'young_adult'
+  | 'adult'
+  | 'elder';
+
+export type LightingEnvironment = 'studio' | 'daylight' | 'dramatic' | 'portrait';
 
 export type BodyBuild = 'slim' | 'average' | 'athletic' | 'curvy' | 'broad';
 export type BodyGender = 'male' | 'female' | 'neutral';
@@ -127,7 +143,9 @@ export interface HairParams {
 
 export interface BodyParams {
   gender?: BodyGender;   // anatomical sexual dimorphism (defaults to 'male' for human presets if omitted)
-  height: number;        // 1.15 .. 2.05 (meters)
+  age?: number;          // continuous age in years (0.25 .. 95)
+  ageGroup?: AgeGroup;   // discrete life stage selector
+  height: number;        // 0.65 .. 2.05 (meters)
   build: BodyBuild;
   shoulderWidth: number; // 0.8 .. 1.25
   chestDepth: number;    // 0.8 .. 1.25

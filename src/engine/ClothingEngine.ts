@@ -20,6 +20,7 @@ import {
   type LoftRing,
 } from './GeometryEngine';
 import type { MaterialEngine } from './MaterialEngine';
+import { computeMorphologyProfile } from './MorphologyEngine';
 import {
   DEFAULT_QUALITY_CONFIG,
   computeAdaptiveResolution,
@@ -49,6 +50,9 @@ export function buildClothingParts(
   const skinned: THREE.SkinnedMesh[] = [];
   const H = lm.totalHeight;
   const c = spec.clothing;
+  const morph = computeMorphologyProfile(spec);
+  // Subtle cozy ease for infants/children and relaxed drape for elders
+  const ageEase = morph.age < 10 ? H * 0.0028 : morph.age > 60 ? H * 0.0018 : 0;
 
   const skinMesh = (
     name: string,
@@ -73,7 +77,7 @@ export function buildClothingParts(
     const isSweater = c.top.style === 'sweater';
     const isJacket = c.top.style === 'jacket';
     const isTshirt = c.top.style === 'tshirt';
-    const fitEase = (c.top.fit ?? 0.5) * H * 0.0045;
+    const fitEase = (c.top.fit ?? 0.5) * H * 0.0045 + ageEase;
     // Clean realistic garment thickness (no scuba balloon inflation)
     const baseThick = H * (isJacket ? 0.0115 : isSweater ? 0.0095 : 0.0068) + fitEase;
 
@@ -324,6 +328,56 @@ export function buildClothingParts(
         });
         skinMesh(`${prefix}TopCuff`, cuffGeo, trimMat, [`${prefix}ForeArm`], 4.8);
       }
+
+      // Subtle double-stitched raglan shoulder seam ribs anchoring knit structure
+      for (const side of [1, -1] as const) {
+        const prefix = side === 1 ? 'Left' : 'Right';
+        const seamGeo = new THREE.BoxGeometry(H * 0.0045, H * 0.004, H * 0.072);
+        seamGeo.rotateZ(side * -0.18);
+        seamGeo.translate(side * lm.shoulderX * 0.72, lm.shoulderY + H * 0.016, 0);
+        skinMesh(`${prefix}ShoulderSeam`, seamGeo, trimMat, [`${prefix}Shoulder`, `${prefix}Arm`, 'Spine2'], 4.5);
+      }
+    }
+
+    // Subtle sleeve cuff trim bands on short-sleeve T-shirt
+    if (isTshirt) {
+      for (const side of [1, -1] as const) {
+        const prefix = side === 1 ? 'Left' : 'Right';
+        const cuffSdf = (x: number, y: number, z: number) => {
+          const ax = Math.abs(x);
+          const px = ax - shPt.x;
+          const py = y - shPt.y;
+          const pz = z - shPt.z;
+          const along = px * armDir.x + py * armDir.y + pz * armDir.z;
+          const radial = Math.hypot(px - armDir.x * along, py - armDir.y * along, pz - armDir.z * along);
+          let d = bodySdf(ax, y, z) - (baseThick + H * 0.0018);
+          d = smax(d, (armStopDist - H * 0.018) - along, H * 0.0022);
+          d = smax(d, along - (armStopDist + H * 0.001), H * 0.0022);
+          d = smax(d, radial - H * 0.052, H * 0.003);
+          return d;
+        };
+        const pad = H * 0.06;
+        const cx = cuffPt.x * side;
+        const tCuffMin: [number, number, number] = [cx - pad, cuffPt.y - pad * 0.9, cuffPt.z - pad * 0.9];
+        const tCuffMax: [number, number, number] = [cx + pad, cuffPt.y + pad, cuffPt.z + pad * 0.9];
+        const tCuffGeo = extractSurfaceNetsSDF(cuffSdf, {
+          min: tCuffMin,
+          max: tCuffMax,
+          resolution: computeAdaptiveResolution({
+            boundsSize: [tCuffMax[0] - tCuffMin[0], tCuffMax[1] - tCuffMin[1], tCuffMax[2] - tCuffMin[2]],
+            baseResolution: [14, 14, 14],
+            complexity: 0.85,
+            region: 'secondary',
+            config: quality,
+            minAxis: 8,
+            maxAxis: 20,
+            aspectBlend: 0.2,
+          }),
+          smoothIterations: computeAdaptiveSmoothIterations(1, quality),
+          uvMode: 'cylindrical',
+        });
+        skinMesh(`${prefix}TshirtCuff`, tCuffGeo, trimMat, [`${prefix}Arm`, `${prefix}ForeArm`], 4.8);
+      }
     }
 
     // Inner fitted tee & tailored lapels/zipper for Jacket
@@ -396,16 +450,54 @@ export function buildClothingParts(
         metalness: 0.94,
         textureSize: quality.textureSize,
       });
-      const zipGeo = new THREE.BoxGeometry(H * 0.005, H * 0.22, H * 0.005);
-      zipGeo.translate(H * 0.034, (lm.spine2Y + hemY) * 0.5 + H * 0.055, H * 0.088);
+      // Ray-march actual torso+jacket surface Z so trims stay 100% flush across all builds/ages
+      const findFrontSurfaceZ = (x: number, y: number, extraThick: number): number => {
+        const ax = Math.abs(x);
+        for (let z = H * 0.2; z >= -H * 0.02; z -= H * 0.002) {
+          if (bodySdf(ax, y, z) <= extraThick) return z;
+        }
+        return H * 0.055;
+      };
+      const zipX = H * 0.056;
+      const zipBottomY = hemY + H * 0.04;
+      const zipTopY = lm.spine2Y + H * 0.015;
+      const zipSegs = 6;
+      const zipPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= zipSegs; i++) {
+        const y = THREE.MathUtils.lerp(zipBottomY, zipTopY, i / zipSegs);
+        zipPts.push(new THREE.Vector3(zipX, y, findFrontSurfaceZ(zipX, y, H * 0.012)));
+      }
+      const zipCurve = new THREE.CatmullRomCurve3(zipPts);
+      const zipGeo = new THREE.TubeGeometry(zipCurve, 10, H * 0.0022, 6, false);
       skinMesh('JacketZip', zipGeo, zipMat, ['Spine', 'Spine1', 'Spine2'], 4.2);
+
+      // Metallic zipper pull tab mounted cleanly on the flush placket edge
+      const pullPt = zipCurve.getPointAt(0.72);
+      const pullGeo = new THREE.BoxGeometry(H * 0.006, H * 0.012, H * 0.0028);
+      pullGeo.translate(pullPt.x, pullPt.y, pullPt.z + H * 0.0018);
+      skinMesh('JacketZipPull', pullGeo, zipMat, ['Spine1', 'Spine2'], 4.5);
+
+      // Subtle front welt pocket flaps seated flush & centered on the solid front jacket panels
+      for (const side of [1, -1] as const) {
+        const prefix = side === 1 ? 'Left' : 'Right';
+        const px = side * lm.shoulderX * 0.72;
+        const py = lm.spineY + H * 0.022;
+        const pz = findFrontSurfaceZ(px, py, H * 0.014);
+        const pzIn = findFrontSurfaceZ(px - side * H * 0.012, py, H * 0.014);
+        const pzOut = findFrontSurfaceZ(px + side * H * 0.012, py, H * 0.014);
+        const tangentYaw = Math.atan2(pzOut - pzIn, side * H * 0.024);
+        const flap = new THREE.BoxGeometry(H * 0.032, H * 0.0085, H * 0.004);
+        flap.rotateY(-tangentYaw);
+        flap.translate(px, py, pz + H * 0.0008);
+        skinMesh(`${prefix}JacketPocket`, flap, trimMat, ['Hips', 'Spine'], 4.5);
+      }
     }
   }
 
   /* ---------------- 2. BOTTOM GARMENT (TAILORED TAPERED FIT) ---------------- */
   if (c.bottom.style !== 'none') {
     const isShorts = c.bottom.style === 'shorts';
-    const fitEase = (c.bottom.fit ?? 0.5) * H * 0.0034;
+    const fitEase = (c.bottom.fit ?? 0.5) * H * 0.0034 + ageEase * 0.7;
     const botThick = H * (isShorts ? 0.0058 : 0.0074) + fitEase;
 
     const botMat = matEngine.createMaterial(c.bottom.material, c.bottom.color, {
@@ -515,6 +607,27 @@ export function buildClothingParts(
       btn.translate(0, waistY - H * 0.012, H * 0.085);
       skinMesh('BottomButton', btn, buttonMat, ['Hips', 'Spine']);
     }
+
+    // Subtle waistband belt loops ray-marched flush onto the actual waistband SDF surface
+    const loopAngles = [-0.62, -1.75, Math.PI, 1.75, 0.62];
+    const loopY = waistY - H * 0.011;
+    loopAngles.forEach((ang, idx) => {
+      const dx = Math.sin(ang);
+      const dz = Math.cos(ang);
+      let rHit = lm.hipX * 1.1;
+      for (let r = H * 0.14; r >= H * 0.02; r -= H * 0.002) {
+        const d = bodySdf(Math.abs(dx * r), loopY, dz * r);
+        if (d <= botThick + H * 0.0015 && d >= -H * 0.02) {
+          rHit = r;
+          break;
+        }
+      }
+      rHit = THREE.MathUtils.clamp(rHit, H * 0.04, H * 0.115);
+      const loopGeo = new THREE.BoxGeometry(H * 0.0068, H * 0.019, H * 0.0038);
+      loopGeo.rotateY(ang);
+      loopGeo.translate(dx * rHit, loopY, dz * rHit);
+      skinMesh(`BeltLoop${idx}`, loopGeo, stitchMat, ['Hips', 'Spine'], 4.4);
+    });
   }
 
   /* ---------------- 3. CLOSED SCULPTED FOOTWEAR ---------------- */

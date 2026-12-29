@@ -174,57 +174,61 @@ export class MaterialEngine {
         let rv = 190;
 
         if (category === 'skin') {
-          // Ultra-subtle organic dermal fBM (ZERO sine checkerboards, ZERO harsh polka-dot pores!)
-          normalStrength = 0.35;
+          // Multi-scale organic dermal grain + subtle pore relief (zero checkerboard/dots!)
+          normalStrength = 0.42;
           const macro = tileableFBM(u, v, 4, 3, seed) - 0.5;
-          const micro = tileableFBM(u, v, 24, 2, seed + 13) - 0.5;
-          h = 0.5 + macro * 0.14 + micro * 0.22;
-          al = 249 + macro * 10 + micro * 6;
-          ar = 2;
-          ab = -2;
-          rv = 162 - micro * 24 + macro * 18;
+          const meso = tileableFBM(u, v, 12, 3, seed + 7) - 0.5;
+          const micro = tileableFBM(u, v, 32, 2, seed + 13) - 0.5;
+          const poreField = Math.max(0, 0.55 - tileableValueNoise(u, v, 48, seed + 29)) * 0.16;
+          h = 0.5 + macro * 0.14 + meso * 0.12 + micro * 0.18 - poreField;
+          al = 248 + macro * 11 + meso * 6 + micro * 5;
+          // Warm dermal undertone micro-variation
+          ar = 3 + macro * 4;
+          ab = -2 - macro * 2;
+          // Natural matte-velvet roughness modulation (prevents uniform plastic look)
+          rv = 178 + macro * 22 - micro * 16 + poreField * 42;
         } else if (category === 'hair') {
-          // Soft organic fibrous keratin strands (seamless periodic fBM, zero barcode stripes!)
-          normalStrength = 0.65;
-          const warp = (tileableFBM(u, v, 4, 2, seed + 5) - 0.5) * 0.06;
-          const strand = tileableFBM(u + warp, v, 14, 3, seed + 29) - 0.5;
-          const softWave = Math.sin((u * 12 + warp * 14) * Math.PI * 2) * 0.12;
-          const fine = tileableValueNoise(u + warp * 0.4, v, 32, seed + 41) - 0.5;
-          h = 0.5 + strand * 0.28 + softWave * 0.35 + fine * 0.1;
-          al = 244 + strand * 22 + softWave * 14 + fine * 8;
-          rv = 216 - strand * 16;
+          // Fine directional keratin fiber bundles with soft longitudinal depth
+          normalStrength = 0.78;
+          const warp = (tileableFBM(u, v, 4, 2, seed + 5) - 0.5) * 0.045;
+          const strand = tileableFBM(u + warp, v, 18, 3, seed + 29) - 0.5;
+          const bundle = Math.sin((u * 16 + warp * 18) * Math.PI * 2) * 0.14;
+          const fine = tileableValueNoise(u + warp * 0.35, v, 48, seed + 41) - 0.5;
+          h = 0.5 + strand * 0.34 + bundle * 0.36 + fine * 0.14;
+          al = 242 + strand * 28 + bundle * 18 + fine * 10;
+          rv = 196 - strand * 28 - bundle * 16;
         } else if (category === 'knit') {
           // Soft organic brushed wool knit (domain-warped fBM, zero corduroy pinstripe grid!)
-          normalStrength = 0.72;
+          normalStrength = 0.76;
           const wool = tileableFBM(u, v, 8, 3, seed + 7) - 0.5;
           const fuzz = (tileableValueNoise(u, v, 36, seed + 17) - 0.5) * 0.16;
           const warp = wool * 0.04;
-          const loopU = Math.sin((u + warp) * Math.PI * 16) * 0.08;
-          const loopV = Math.sin((v + warp * 0.5) * Math.PI * 14) * 0.06;
+          const loopU = Math.sin((u + warp) * Math.PI * 16) * 0.09;
+          const loopV = Math.sin((v + warp * 0.5) * Math.PI * 14) * 0.07;
           const stitch = loopU + loopV;
           h = 0.5 + wool * 0.34 + fuzz + stitch * 0.45;
           al = 246 + wool * 18 + fuzz * 10 + stitch * 8;
           rv = 236 - wool * 14;
         } else if (category === 'fabric') {
           // Soft brushed cotton twill (minimal visual repetition!)
-          normalStrength = 0.6;
+          normalStrength = 0.64;
           const fuzz = tileableFBM(u, v, 10, 3, seed + 11) - 0.5;
           const grain = (tileableValueNoise(u, v, 64, seed + 23) - 0.5) * 0.14;
-          const microWeave = Math.sin((u + v) * Math.PI * 48) * 0.04;
+          const microWeave = Math.sin((u + v) * Math.PI * 48) * 0.045;
           h = 0.5 + fuzz * 0.24 + grain + microWeave;
           al = 246 + fuzz * 14 + grain * 10;
           rv = 228 - fuzz * 16;
         } else if (category === 'denim') {
           // Natural slubbed indigo twill
-          normalStrength = 0.85;
+          normalStrength = 0.88;
           const slub = tileableFBM(u, v * 0.5, 12, 3, seed + 19) - 0.5;
-          const twill = Math.sin((u + v) * Math.PI * 56) * 0.14;
+          const twill = Math.sin((u + v) * Math.PI * 56) * 0.15;
           h = 0.5 + twill + slub * 0.28;
           al = 240 + slub * 24 + twill * 14;
           rv = 222 - slub * 18;
         } else if (category === 'leather') {
           // Soft pebbled organic grain (non-grid fBM)
-          normalStrength = 0.9;
+          normalStrength = 0.92;
           const grain = tileableFBM(u, v, 16, 3, seed + 31);
           const crease = tileableFBM(u, v, 4, 2, seed + 37) - 0.5;
           h = grain * 0.55 + crease * 0.25;
@@ -291,7 +295,7 @@ export class MaterialEngine {
     return set;
   }
 
-  /** Creates a physically balanced PBR material (matte organic hair, natural skin, refined knit) */
+  /** Creates a physically balanced PBR material (approximated SSS skin, velvet-sheen hair, refined fabrics) */
   createMaterial(
     category: MaterialCategory,
     colorHex: string,
@@ -305,6 +309,8 @@ export class MaterialEngine {
       side: THREE.Side;
       envMapIntensity: number;
       textureSize: number;
+      vertexColors: boolean;
+      sssStrength: number;
     }> = {}
   ): THREE.MeshPhysicalMaterial {
     const tex = this.generateCategoryTextures(category, overrides.textureSize);
@@ -323,29 +329,29 @@ export class MaterialEngine {
       }
     > = {
       skin: {
-        roughness: 0.62,
+        roughness: 0.72,
         metalness: 0.0,
-        normalScale: 0.09,
-        sheen: 0.22,
-        sheenRoughness: 0.72,
-        clearcoat: 0.02,
-        clearcoatRoughness: 0.65,
+        normalScale: 0.14,
+        sheen: 0.18,
+        sheenRoughness: 0.78,
+        clearcoat: 0.0,
+        clearcoatRoughness: 0.72,
       },
       hair: {
-        // Matte-velvet natural hair — ZERO metallic spring sheen!
-        roughness: 0.78,
+        // Natural fibrous sheen — ZERO metallic spring shine!
+        roughness: 0.68,
         metalness: 0.0,
-        normalScale: 0.26,
-        sheen: 0.34,
-        sheenRoughness: 0.85,
+        normalScale: 0.34,
+        sheen: 0.42,
+        sheenRoughness: 0.76,
         clearcoat: 0.0,
         clearcoatRoughness: 0.0,
       },
       fabric: {
         roughness: 0.92,
         metalness: 0.0,
-        normalScale: 0.22,
-        sheen: 0.42,
+        normalScale: 0.24,
+        sheen: 0.44,
         sheenRoughness: 0.84,
         clearcoat: 0,
         clearcoatRoughness: 0,
@@ -353,7 +359,7 @@ export class MaterialEngine {
       knit: {
         roughness: 0.96,
         metalness: 0.0,
-        normalScale: 0.36,
+        normalScale: 0.38,
         sheen: 0.56,
         sheenRoughness: 0.88,
         clearcoat: 0,
@@ -362,19 +368,19 @@ export class MaterialEngine {
       denim: {
         roughness: 0.9,
         metalness: 0.0,
-        normalScale: 0.32,
+        normalScale: 0.34,
         sheen: 0.3,
         sheenRoughness: 0.82,
         clearcoat: 0,
         clearcoatRoughness: 0,
       },
       leather: {
-        roughness: 0.54,
+        roughness: 0.52,
         metalness: 0.0,
-        normalScale: 0.3,
+        normalScale: 0.32,
         sheen: 0.14,
-        sheenRoughness: 0.65,
-        clearcoat: 0.18,
+        sheenRoughness: 0.62,
+        clearcoat: 0.2,
         clearcoatRoughness: 0.42,
       },
       metal: {
@@ -448,15 +454,71 @@ export class MaterialEngine {
       sheenRoughness: overrides.sheenRoughness ?? d.sheenRoughness,
       sheenColor:
         category === 'skin'
-          ? color.clone().lerp(new THREE.Color('#ffaa88'), 0.38)
+          ? color.clone().lerp(new THREE.Color('#ff9d7a'), 0.42)
+          : category === 'hair'
+          ? color.clone().lerp(new THREE.Color('#ffe7cc'), 0.34)
           : color.clone().lerp(new THREE.Color('#ffffff'), 0.22),
       clearcoat: category === 'hair' ? 0.0 : (overrides.clearcoat ?? d.clearcoat),
       clearcoatRoughness: d.clearcoatRoughness,
       side: overrides.side ?? THREE.FrontSide,
+      vertexColors: Boolean(overrides.vertexColors),
       envMapIntensity:
         overrides.envMapIntensity ??
-        (category === 'metal' ? 1.25 : category === 'hair' ? 0.38 : category === 'knit' || category === 'fabric' ? 0.48 : 0.68),
+        (category === 'metal' ? 1.25 : category === 'hair' ? 0.42 : category === 'knit' || category === 'fabric' ? 0.48 : category === 'skin' ? 0.56 : 0.68),
     });
+
+    // Lightweight GPU-safe approximated Subsurface Scattering for human skin
+    if (category === 'skin' && !this.isSoftwareGl && (overrides.sssStrength ?? 0.24) > 0.01) {
+      const sssVal = THREE.MathUtils.clamp(overrides.sssStrength ?? 0.24, 0, 0.55);
+      // Warmer terracotta-crimson scatter tint tuned for diverse skin tones
+      const sssTint = color.clone().lerp(new THREE.Color('#df5e3e'), 0.62);
+      mat.customProgramCacheKey = () => `moonbloc_skin_sss_${sssVal.toFixed(2)}`;
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uSssColor = { value: sssTint };
+        shader.uniforms.uSssStrength = { value: sssVal };
+        shader.fragmentShader =
+          `uniform vec3 uSssColor;\nuniform float uSssStrength;\n` +
+          shader.fragmentShader.replace(
+            '#include <lights_fragment_end>',
+            `#include <lights_fragment_end>
+            {
+              vec3 sssN = normalize( normal );
+              vec3 sssV = normalize( vViewPosition );
+              float ndv = clamp( dot( sssN, sssV ), 0.0, 1.0 );
+              float sssRim = pow( 1.0 - ndv, 2.35 );
+              // Soft warm subsurface wrap filling deep terminator shadows naturally
+              float lum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );
+              float shadowMask = clamp( 1.0 - lum * 1.15, 0.18, 1.0 );
+              reflectedLight.directDiffuse += uSssColor * diffuseColor.rgb * ( sssRim * shadowMask * uSssStrength + 0.045 * uSssStrength );
+            }`
+          );
+      };
+    }
+
+    // Subtle soft longitudinal keratin highlight band on hair strands (GPU-only)
+    if (category === 'hair' && !this.isSoftwareGl) {
+      const sheenTint = color.clone().lerp(new THREE.Color('#f7e4cb'), 0.42);
+      mat.customProgramCacheKey = () => `moonbloc_hair_sheen_${color.getHexString()}`;
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uHairSheenTint = { value: sheenTint };
+        shader.fragmentShader =
+          `uniform vec3 uHairSheenTint;\n` +
+          shader.fragmentShader.replace(
+            '#include <lights_fragment_end>',
+            `#include <lights_fragment_end>
+            {
+              vec3 hN = normalize( normal );
+              vec3 hV = normalize( vViewPosition );
+              vec3 hT = normalize( vec3( 0.0, 1.0, 0.0 ) - hN * hN.y + vec3( 0.0001 ) );
+              vec3 hH = normalize( hV + vec3( 0.28, 0.72, 0.62 ) );
+              float tdoth = dot( hT, hH );
+              float sinTH = sqrt( max( 0.0, 1.0 - tdoth * tdoth ) );
+              float specBand = pow( sinTH, 26.0 ) * 0.12;
+              reflectedLight.directSpecular += uHairSheenTint * specBand;
+            }`
+          );
+      };
+    }
 
     if (category === 'glass') {
       mat.transmission = this.isSoftwareGl ? 0 : 0.92;
@@ -488,7 +550,7 @@ export class MaterialEngine {
     };
   }
 
-  /** Creates a detailed procedural radial iris CanvasTexture for realistic human eyes */
+  /** Creates a detailed procedural radial iris CanvasTexture with limbal ring, stroma fibers, collarette & scleral tint */
   getIrisTexture(irisHex: string, requestedSize?: number): THREE.CanvasTexture {
     const size = Math.min(1024, Math.max(128, Math.round(requestedSize ?? this.defaultTextureSize)));
     const key = irisHex.toLowerCase();
@@ -500,54 +562,102 @@ export class MaterialEngine {
     const cx = size / 2;
     const cy = size / 2;
     const base = new THREE.Color(irisHex);
-    const dark = base.clone().multiplyScalar(0.32);
-    const light = base.clone().lerp(new THREE.Color('#f7e8d0'), 0.32);
+    const dark = base.clone().multiplyScalar(0.28);
+    const light = base.clone().lerp(new THREE.Color('#f7e8d0'), 0.38);
+    const amber = base.clone().lerp(new THREE.Color('#c89246'), 0.32);
     const rand = seededRand(key.split('').reduce((a, c) => a + c.charCodeAt(0) * 19, 13));
 
-    ctx.fillStyle = '#f2ede8';
+    // Realistic off-white warm sclera with soft pinkish periphery & lid shadow tint
+    ctx.fillStyle = '#f3efea';
     ctx.fillRect(0, 0, size, size);
-    const scleraGrad = ctx.createRadialGradient(cx, cy, size * 0.26, cx, cy, size * 0.5);
-    scleraGrad.addColorStop(0, 'rgba(242,237,232,1)');
-    scleraGrad.addColorStop(0.75, 'rgba(232,223,218,1)');
-    scleraGrad.addColorStop(1, 'rgba(216,184,180,1)');
+    const scleraGrad = ctx.createRadialGradient(cx, cy, size * 0.25, cx, cy, size * 0.52);
+    scleraGrad.addColorStop(0, 'rgba(244,240,236,1)');
+    scleraGrad.addColorStop(0.68, 'rgba(235,227,222,1)');
+    scleraGrad.addColorStop(1, 'rgba(214,178,174,1)');
     ctx.fillStyle = scleraGrad;
     ctx.fillRect(0, 0, size, size);
 
-    const irisR = size * 0.245;
-    const grad = ctx.createRadialGradient(cx, cy, irisR * 0.28, cx, cy, irisR);
-    grad.addColorStop(0, `#${light.getHexString()}`);
-    grad.addColorStop(0.55, `#${base.getHexString()}`);
+    // Extremely subtle delicate scleral micro-veins near outer periphery
+    ctx.save();
+    for (let i = 0; i < 16; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const startAng = (side === 1 ? 0 : Math.PI) + (rand() - 0.5) * 0.85;
+      const rOuter = size * 0.48;
+      const rInner = size * (0.29 + rand() * 0.08);
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(startAng) * rOuter, cy + Math.sin(startAng) * rOuter);
+      const midAng = startAng + (rand() - 0.5) * 0.14;
+      const midR = (rOuter + rInner) * 0.5;
+      ctx.quadraticCurveTo(
+        cx + Math.cos(midAng) * midR,
+        cy + Math.sin(midAng) * midR,
+        cx + Math.cos(startAng + (rand() - 0.5) * 0.08) * rInner,
+        cy + Math.sin(startAng + (rand() - 0.5) * 0.08) * rInner
+      );
+      ctx.strokeStyle = `rgba(182, 92, 96, ${0.06 + rand() * 0.08})`;
+      ctx.lineWidth = Math.max(0.6, size * 0.0022);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    const irisR = size * 0.242;
+    const grad = ctx.createRadialGradient(cx, cy, irisR * 0.22, cx, cy, irisR);
+    grad.addColorStop(0, `#${amber.getHexString()}`);
+    grad.addColorStop(0.32, `#${light.getHexString()}`);
+    grad.addColorStop(0.62, `#${base.getHexString()}`);
     grad.addColorStop(0.88, `#${dark.getHexString()}`);
-    grad.addColorStop(1, '#121012');
+    grad.addColorStop(0.97, '#0f0d10');
+    grad.addColorStop(1, 'rgba(20,18,22,0.55)');
     ctx.beginPath();
     ctx.arc(cx, cy, irisR, 0, Math.PI * 2);
     ctx.fillStyle = grad;
     ctx.fill();
 
-    for (let i = 0; i < 160; i++) {
-      const ang = (i / 160) * Math.PI * 2 + (rand() - 0.5) * 0.04;
-      const r0 = irisR * (0.34 + rand() * 0.08);
-      const r1 = irisR * (0.76 + rand() * 0.18);
+    // Rich radial stroma fibers & dark crypts
+    const fiberCount = size >= 512 ? 220 : 160;
+    for (let i = 0; i < fiberCount; i++) {
+      const ang = (i / fiberCount) * Math.PI * 2 + (rand() - 0.5) * 0.04;
+      const r0 = irisR * (0.31 + rand() * 0.08);
+      const r1 = irisR * (0.72 + rand() * 0.22);
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
-      ctx.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+      ctx.lineTo(cx + Math.cos(ang + (rand() - 0.5) * 0.025) * r1, cy + Math.sin(ang + (rand() - 0.5) * 0.025) * r1);
       ctx.strokeStyle =
-        rand() > 0.48
-          ? `rgba(255,244,225,${0.08 + rand() * 0.14})`
-          : `rgba(18,12,10,${0.12 + rand() * 0.22})`;
-      ctx.lineWidth = 0.8 + rand() * 1.4;
+        rand() > 0.45
+          ? `rgba(255,244,225,${0.08 + rand() * 0.16})`
+          : `rgba(14,10,8,${0.14 + rand() * 0.24})`;
+      ctx.lineWidth = Math.max(0.7, (size / 256) * (0.7 + rand() * 1.1));
       ctx.stroke();
     }
 
+    // Subtle collarette ring framing pupillary zone
     ctx.beginPath();
-    ctx.arc(cx, cy, irisR * 0.52, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(245, 220, 175, 0.22)';
-    ctx.lineWidth = 2.5;
+    ctx.arc(cx, cy, irisR * 0.5, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(248, 224, 180, 0.28)';
+    ctx.lineWidth = Math.max(1.5, size * 0.008);
     ctx.stroke();
 
+    // Crisp pupil
     ctx.beginPath();
-    ctx.arc(cx, cy, irisR * 0.41, 0, Math.PI * 2);
-    ctx.fillStyle = '#09090b';
+    ctx.arc(cx, cy, irisR * 0.39, 0, Math.PI * 2);
+    ctx.fillStyle = '#070709';
+    ctx.fill();
+
+    // Soft upper eyelid ambient shadow arc over sclera + top iris for natural socket depth
+    const lidShadow = ctx.createLinearGradient(0, cy - irisR * 1.15, 0, cy - irisR * 0.2);
+    lidShadow.addColorStop(0, 'rgba(38,24,22,0.34)');
+    lidShadow.addColorStop(1, 'rgba(38,24,22,0)');
+    ctx.fillStyle = lidShadow;
+    ctx.fillRect(0, 0, size, cy);
+
+    // Dual subtle cornea catchlights baked softly so eyes always read alive even in software WebGL
+    ctx.beginPath();
+    ctx.ellipse(cx - irisR * 0.26, cy - irisR * 0.28, irisR * 0.11, irisR * 0.08, -0.35, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.68)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx + irisR * 0.24, cy + irisR * 0.2, irisR * 0.045, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.32)';
     ctx.fill();
 
     const tex = configureTexture(canvas, true, 1, 1, this.maxAnisotropy);
@@ -571,3 +681,164 @@ export class MaterialEngine {
     this.irisCache.clear();
   }
 }
+
+/**
+ * Applies anatomically plausible chromatic zoning as standard glTF vertex colors (COLOR_0)
+ * on the head mesh: warm rosy blush on cheeks/nose tip/ears, subtle brow/under-eye tonal
+ * cooling, gentle jaw shadow, and elder tonal warmth variation.
+ */
+export function applyHeadSkinVertexColors(
+  geometry: THREE.BufferGeometry,
+  opts: {
+    headBaseY: number;
+    headW: number;
+    headH: number;
+    headD: number;
+    eyeYLocal: number;
+    eyeX: number;
+    mouthYLocal: number;
+    variation: number;
+    age: number;
+    isFemale: boolean;
+  }
+): void {
+  const pos = geometry.attributes.position as THREE.BufferAttribute;
+  const count = pos.count;
+  const colors = new Float32Array(count * 3);
+  const v = Math.max(0.15, Math.min(1.0, opts.variation + 0.28));
+  const cheekStrength = opts.isFemale ? 0.14 : 0.09;
+  const elderFactor = THREE.MathUtils.clamp((opts.age - 48) / 38, 0, 1);
+
+  const gauss = (d2: number, sigma: number) => Math.exp(-d2 / (2 * sigma * sigma));
+
+  for (let i = 0; i < count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i) - opts.headBaseY;
+    const z = pos.getZ(i);
+    const nx = x / opts.headW;
+    const ny = y / opts.headH;
+    const nz = z / opts.headD;
+    const ax = Math.abs(nx);
+
+    // Base neutral white multiplier (so material.color remains exact base skin tone)
+    let r = 1.0;
+    let g = 1.0;
+    let b = 1.0;
+
+    // Front face mask
+    const front = THREE.MathUtils.clamp((nz - 0.05) / 0.28, 0, 1);
+
+    // Warm rosy cheek & zygoma blush
+    const dCheek = Math.hypot((ax - 0.23) / 0.13, (ny - 0.37) / 0.085);
+    const cheek = gauss(dCheek * dCheek, 1.0) * front * cheekStrength * v;
+    r += cheek * 0.55;
+    g -= cheek * 0.52;
+    b -= cheek * 0.45;
+
+    // Warm nose tip & bridge flush
+    const dNose = Math.hypot(nx / 0.09, (ny - 0.365) / 0.075);
+    const nose = gauss(dNose * dNose, 1.0) * front * 0.11 * v;
+    r += nose * 0.55;
+    g -= nose * 0.48;
+    b -= nose * 0.4;
+
+    // Subtle forehead warmth/luminance lift
+    const dFore = Math.hypot(nx / 0.26, (ny - 0.67) / 0.11);
+    const fore = gauss(dFore * dFore, 1.0) * front * 0.06 * v;
+    r += fore * 0.35;
+    g += fore * 0.18;
+    b -= fore * 0.05;
+
+    // Gentle cool/shadowed under-eye & inner socket depth
+    const dUnder = Math.hypot((ax - opts.eyeX / opts.headW) / 0.095, (ny - (opts.eyeYLocal / opts.headH - 0.03)) / 0.038);
+    const under = gauss(dUnder * dUnder, 1.0) * front * (0.08 + elderFactor * 0.08) * v;
+    r -= under * 0.42;
+    g -= under * 0.5;
+    b -= under * 0.22;
+
+    // Soft ambient shadow under chin / jaw plane
+    const subJaw = THREE.MathUtils.clamp((0.16 - ny) / 0.14, 0, 1) * (1 - front * 0.35);
+    r -= subJaw * 0.09;
+    g -= subJaw * 0.11;
+    b -= subJaw * 0.1;
+
+    // Slight warm tint around ears/sides
+    const earZone = THREE.MathUtils.clamp((ax - 0.36) / 0.14, 0, 1) * gauss((ny - 0.44) * (ny - 0.44), 0.14) * 0.07 * v;
+    r += earZone * 0.5;
+    g -= earZone * 0.35;
+    b -= earZone * 0.32;
+
+    // Subtle lip-border warmth around mouth
+    const dMouth = Math.hypot(nx / 0.15, (ny - opts.mouthYLocal / opts.headH) / 0.045);
+    const mouthWarm = gauss(dMouth * dMouth, 1.0) * front * 0.07 * v;
+    r += mouthWarm * 0.5;
+    g -= mouthWarm * 0.4;
+    b -= mouthWarm * 0.32;
+
+    // Subtle age mottling/warmth on mature skin (very restrained, never blotchy!)
+    if (elderFactor > 0.01) {
+      const mottle = Math.sin(nx * 24 + ny * 17) * Math.cos(ny * 29 - nz * 15);
+      const amt = mottle * 0.025 * elderFactor;
+      r += amt * 0.4;
+      g -= amt * 0.3;
+      b -= amt * 0.5;
+    }
+
+    colors[i * 3] = THREE.MathUtils.clamp(r, 0.72, 1.12);
+    colors[i * 3 + 1] = THREE.MathUtils.clamp(g, 0.68, 1.08);
+    colors[i * 3 + 2] = THREE.MathUtils.clamp(b, 0.68, 1.08);
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+}
+
+/** Applies subtle anatomical tonal shifts to body/hands/feet skin meshes (warm knuckles, joints, subtle neck AO) */
+export function applyBodySkinVertexColors(
+  geometry: THREE.BufferGeometry,
+  totalHeight: number,
+  region: 'body' | 'hand' | 'foot' = 'body'
+): void {
+  const pos = geometry.attributes.position as THREE.BufferAttribute;
+  const count = pos.count;
+  const colors = new Float32Array(count * 3);
+
+  for (let i = 0; i < count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    let r = 1.0;
+    let g = 1.0;
+    let b = 1.0;
+
+    if (region === 'body') {
+      // Soft ambient shading under chin/neck and gentle warmth near chest/clavicle/joints
+      const neckProx = Math.exp(-Math.pow((y - totalHeight * 0.84) / (totalHeight * 0.04), 2));
+      const chestProx = Math.exp(-Math.pow((y - totalHeight * 0.73) / (totalHeight * 0.09), 2)) * (z > 0 ? 1 : 0.3);
+      r += chestProx * 0.035 - neckProx * 0.04;
+      g -= chestProx * 0.01 + neckProx * 0.055;
+      b -= chestProx * 0.015 + neckProx * 0.045;
+      // Subtle knee/elbow warmth
+      const kneeProx = Math.exp(-Math.pow((y - totalHeight * 0.27) / (totalHeight * 0.045), 2));
+      r += kneeProx * 0.04;
+      g -= kneeProx * 0.025;
+      b -= kneeProx * 0.02;
+    } else if (region === 'hand') {
+      // Subtle rosy warmth toward fingertips
+      const tipWarm = THREE.MathUtils.clamp((Math.abs(x) - totalHeight * 0.14) / (totalHeight * 0.12), 0, 1);
+      r += tipWarm * 0.045;
+      g -= tipWarm * 0.028;
+      b -= tipWarm * 0.02;
+    } else {
+      // Subtle heel/toe redness on foot
+      const soleWarm = THREE.MathUtils.clamp(1.0 - y / Math.max(0.02, totalHeight * 0.03), 0, 1);
+      r += soleWarm * 0.05;
+      g -= soleWarm * 0.035;
+      b -= soleWarm * 0.028;
+    }
+
+    colors[i * 3] = THREE.MathUtils.clamp(r, 0.78, 1.1);
+    colors[i * 3 + 1] = THREE.MathUtils.clamp(g, 0.74, 1.06);
+    colors[i * 3 + 2] = THREE.MathUtils.clamp(b, 0.74, 1.06);
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+}
+

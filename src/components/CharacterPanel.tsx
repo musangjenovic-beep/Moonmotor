@@ -1,19 +1,27 @@
 import { useState } from 'react';
 import {
+  AGE_GROUPS,
   DEMO_CHARACTER_PRESETS,
+  ageToAgeGroup,
+  getAgeGroupDefaultAge,
+  getAgeGroupDefaultHeight,
+  resolveAge,
+  resolveBodyGender,
   type AccessoryType,
+  type AgeGroup,
   type BodyBuild,
+  type BodyGender,
   type BottomStyle,
   type CharacterSpec,
   type DeepPartial,
   type EyeShape,
   type HairStyle,
   type MaterialCategory,
+  type MouthShape,
   type NoseShape,
   type ShoeStyle,
   type SkullShape,
   type TopStyle,
-  type MouthShape,
 } from '../engine';
 
 interface CharacterPanelProps {
@@ -154,6 +162,36 @@ function SelectRow<T extends string>({
 export function CharacterPanel({ spec, onPatch, onLoadPreset }: CharacterPanelProps) {
   const [section, setSection] = useState<SectionKey>('head');
 
+  const { age: currentAge, ageGroup: resolvedAgeGroup } = resolveAge(spec);
+  const currentAgeGroup = spec.body.ageGroup ?? resolvedAgeGroup;
+  const currentGender = resolveBodyGender(spec);
+
+  const handleAgeGroupChange = (nextGroup: AgeGroup) => {
+    const defaultAge = getAgeGroupDefaultAge(nextGroup);
+    const defaultHeight = getAgeGroupDefaultHeight(nextGroup, currentGender);
+    const isYouth = defaultAge < 18;
+    onPatch({
+      archetype: isYouth ? 'youth' : 'human',
+      body: {
+        ageGroup: nextGroup,
+        age: defaultAge,
+        height: defaultHeight,
+        headScale: 1.0,
+      },
+    });
+  };
+
+  const handleAgeChange = (nextAge: number) => {
+    const nextGroup = ageToAgeGroup(nextAge);
+    onPatch({
+      archetype: nextAge < 18 ? 'youth' : 'human',
+      body: {
+        age: nextAge,
+        ageGroup: nextGroup,
+      },
+    });
+  };
+
   const toggleAccessory = (acc: AccessoryType) => {
     const exists = spec.clothing.accessories.includes(acc);
     const next = exists
@@ -188,6 +226,26 @@ export function CharacterPanel({ spec, onPatch, onLoadPreset }: CharacterPanelPr
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Quick age & gender strip */}
+      <div className="grid grid-cols-2 gap-2 border-b border-slate-200 pb-3.5 dark:border-slate-800">
+        <SelectRow<AgeGroup>
+          label="Tranche d’âge"
+          value={currentAgeGroup}
+          options={AGE_GROUPS.map((g) => ({ value: g.id, label: g.label }))}
+          onChange={handleAgeGroupChange}
+        />
+        <SelectRow<BodyGender>
+          label="Sexe / Morph."
+          value={currentGender}
+          options={[
+            { value: 'male', label: 'Homme' },
+            { value: 'female', label: 'Femme' },
+            { value: 'neutral', label: 'Neutre' },
+          ]}
+          onChange={(gender) => onPatch({ body: { gender } })}
+        />
       </div>
 
       {/* Category tabs */}
@@ -318,6 +376,9 @@ export function CharacterPanel({ spec, onPatch, onLoadPreset }: CharacterPanelPr
               options={[
                 { value: 'afro', label: 'Afro bouclé' },
                 { value: 'curly', label: 'Bouclés' },
+                { value: 'wavy', label: 'Ondulés' },
+                { value: 'bangs', label: 'Frange' },
+                { value: 'messy', label: 'Décoiffé' },
                 { value: 'braids', label: 'Tresses' },
                 { value: 'dreadlocks', label: 'Dreadlocks' },
                 { value: 'short_straight', label: 'Courts lisses' },
@@ -327,10 +388,16 @@ export function CharacterPanel({ spec, onPatch, onLoadPreset }: CharacterPanelPr
               onChange={(style) => onPatch({ hair: { style } })}
             />
             <ColorRow
-              label="Couleur"
+              label="Couleur principale"
               value={spec.hair.color}
-              swatches={['#1c1614', '#3b281d', '#6e472c', '#b7894f', '#6b7280', '#9f2a2a']}
+              swatches={['#1c1614', '#3b281d', '#6e472c', '#b7894f', '#9ca3af', '#9f2a2a']}
               onChange={(color) => onPatch({ hair: { color } })}
+            />
+            <ColorRow
+              label="Reflets / pointes"
+              value={spec.hair.secondaryColor ?? spec.hair.color}
+              swatches={['#3a2d28', '#785038', '#9c6e42', '#d4b483', '#e5e7eb', '#c95644']}
+              onChange={(secondaryColor) => onPatch({ hair: { secondaryColor } })}
             />
             <SliderRow label="Longueur" value={spec.hair.length} min={0.4} max={1.5} onChange={(length) => onPatch({ hair: { length } })} />
             <SliderRow label="Densité" value={spec.hair.density} min={0.4} max={1.3} onChange={(density) => onPatch({ hair: { density } })} />
@@ -341,8 +408,25 @@ export function CharacterPanel({ spec, onPatch, onLoadPreset }: CharacterPanelPr
 
         {section === 'body' && (
           <>
+            <SelectRow<AgeGroup>
+              label="Tranche d’âge"
+              value={currentAgeGroup}
+              options={AGE_GROUPS.map((g) => ({ value: g.id, label: g.label }))}
+              onChange={handleAgeGroupChange}
+            />
+            <SliderRow label="Âge exact" value={currentAge} min={0.5} max={95} step={0.5} unit=" ans" onChange={handleAgeChange} />
+            <SelectRow<BodyGender>
+              label="Morphologie / Sexe"
+              value={currentGender}
+              options={[
+                { value: 'male', label: 'Homme' },
+                { value: 'female', label: 'Femme' },
+                { value: 'neutral', label: 'Neutre' },
+              ]}
+              onChange={(gender) => onPatch({ body: { gender } })}
+            />
             <SelectRow<BodyBuild>
-              label="Morphologie"
+              label="Carrure"
               value={spec.body.build}
               options={[
                 { value: 'slim', label: 'Mince' },
@@ -359,7 +443,7 @@ export function CharacterPanel({ spec, onPatch, onLoadPreset }: CharacterPanelPr
               swatches={['#f1d2be', '#dfb49a', '#c6906f', '#a16b49', '#8d5a3b', '#5c3824']}
               onChange={(skinColor) => onPatch({ body: { skinColor } })}
             />
-            <SliderRow label="Taille totale" value={spec.body.height} min={1.2} max={2.05} unit=" m" onChange={(height) => onPatch({ body: { height } })} />
+            <SliderRow label="Taille totale" value={spec.body.height} min={0.65} max={2.05} unit=" m" onChange={(height) => onPatch({ body: { height } })} />
             <SliderRow label="Échelle de tête" value={spec.body.headScale} min={0.85} max={1.3} onChange={(headScale) => onPatch({ body: { headScale } })} />
             <SliderRow label="Largeur épaules" value={spec.body.shoulderWidth} min={0.8} max={1.25} onChange={(shoulderWidth) => onPatch({ body: { shoulderWidth } })} />
             <SliderRow label="Profondeur torse" value={spec.body.chestDepth} min={0.8} max={1.25} onChange={(chestDepth) => onPatch({ body: { chestDepth } })} />

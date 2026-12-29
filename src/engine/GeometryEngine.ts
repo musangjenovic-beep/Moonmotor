@@ -969,14 +969,20 @@ export function weldVertices(geometry: THREE.BufferGeometry, tolerance = 1e-4): 
 }
 
 export function mergeNormalizedGeometries(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const hasColor = geometries.some((g) => Boolean(g.attributes.color));
   const normalized = geometries.map((g) => {
     const c = g.index ? g.toNonIndexed() : g.clone();
     if (!c.attributes.normal) c.computeVertexNormals();
     if (!c.attributes.uv) {
       c.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(c.attributes.position.count * 2), 2));
     }
+    if (hasColor && !c.attributes.color) {
+      const ones = new Float32Array(c.attributes.position.count * 3);
+      ones.fill(1.0);
+      c.setAttribute('color', new THREE.BufferAttribute(ones, 3));
+    }
     for (const key of Object.keys(c.attributes)) {
-      if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+      if (key !== 'position' && key !== 'normal' && key !== 'uv' && !(hasColor && key === 'color')) {
         c.deleteAttribute(key);
       }
     }

@@ -2,7 +2,14 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { CharacterInstance, moonbloc, type ObjectSpec } from '../engine';
+import {
+  CharacterInstance,
+  moonbloc,
+  resolveQualityConfig,
+  type LightingEnvironment,
+  type ObjectSpec,
+  type QualityProfileName,
+} from '../engine';
 
 export type CameraPreset = 'three_quarter' | 'front' | 'profile' | 'back' | 'face' | 'full';
 
@@ -17,6 +24,8 @@ interface Viewport3DProps {
   sceneObjects: ObjectSpec[];
   sceneMode: 'character' | 'object' | 'mixed';
   isDark: boolean;
+  lightingEnv?: LightingEnvironment;
+  qualityProfile?: QualityProfileName;
   isPlaying: boolean;
   animSpeed: number;
   showSkeleton: boolean;
@@ -32,6 +41,115 @@ const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; targ
   back: { pos: [0, 1.22, -2.7], target: [0, 0.92, 0] },
   face: { pos: [0.16, 1.56, 0.72], target: [0, 1.46, 0] },
   full: { pos: [2.2, 1.65, 3.4], target: [0, 0.85, 0] },
+};
+
+interface LightingPresetConfig {
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  keyColor: number;
+  keyIntensity: number;
+  keyPos: [number, number, number];
+  fillColor: number;
+  fillIntensity: number;
+  fillPos: [number, number, number];
+  rimColor: number;
+  rimIntensity: number;
+  rimPos: [number, number, number];
+  exposure: number;
+  darkBg: number;
+  lightBg: number;
+  darkGround: number;
+  lightGround: number;
+  fogNear: number;
+  fogFar: number;
+}
+
+const LIGHTING_PRESETS: Record<LightingEnvironment, LightingPresetConfig> = {
+  studio: {
+    hemiSky: 0xdbeafe,
+    hemiGround: 0x262930,
+    hemiIntensity: 0.92,
+    keyColor: 0xfff1dc,
+    keyIntensity: 2.25,
+    keyPos: [2.8, 4.4, 3.2],
+    fillColor: 0xdce9ff,
+    fillIntensity: 0.65,
+    fillPos: [-3.2, 1.9, 2.6],
+    rimColor: 0x93c5fd,
+    rimIntensity: 1.05,
+    rimPos: [-2.6, 2.6, -2.8],
+    exposure: 1.08,
+    darkBg: 0x0f1115,
+    lightBg: 0xeef0f4,
+    darkGround: 0x161920,
+    lightGround: 0xe4e7ec,
+    fogNear: 6,
+    fogFar: 18,
+  },
+  daylight: {
+    hemiSky: 0xbfe0ff,
+    hemiGround: 0x7c7464,
+    hemiIntensity: 1.15,
+    keyColor: 0xfff6e5,
+    keyIntensity: 2.65,
+    keyPos: [4.2, 5.8, 3.6],
+    fillColor: 0xcfe8ff,
+    fillIntensity: 0.72,
+    fillPos: [-3.6, 2.4, 2.0],
+    rimColor: 0xe0f2fe,
+    rimIntensity: 0.7,
+    rimPos: [-2.8, 3.2, -3.4],
+    exposure: 1.04,
+    darkBg: 0xcad8e8,
+    lightBg: 0xdde9f5,
+    darkGround: 0xbec5cc,
+    lightGround: 0xd4d9df,
+    fogNear: 9,
+    fogFar: 26,
+  },
+  dramatic: {
+    hemiSky: 0x6b7280,
+    hemiGround: 0x141519,
+    hemiIntensity: 0.42,
+    keyColor: 0xffd5a6,
+    keyIntensity: 3.1,
+    keyPos: [3.2, 3.8, 1.9],
+    fillColor: 0x6082b6,
+    fillIntensity: 0.28,
+    fillPos: [-3.4, 1.4, 2.2],
+    rimColor: 0x60a5fa,
+    rimIntensity: 1.65,
+    rimPos: [-2.2, 2.8, -2.5],
+    exposure: 1.12,
+    darkBg: 0x090b10,
+    lightBg: 0x1a1e26,
+    darkGround: 0x101319,
+    lightGround: 0x171b22,
+    fogNear: 5,
+    fogFar: 15,
+  },
+  portrait: {
+    hemiSky: 0xfef3e7,
+    hemiGround: 0x3b3532,
+    hemiIntensity: 0.85,
+    keyColor: 0xffead4,
+    keyIntensity: 2.35,
+    keyPos: [1.8, 2.9, 3.4],
+    fillColor: 0xe6eefc,
+    fillIntensity: 0.92,
+    fillPos: [-2.4, 1.8, 3.0],
+    rimColor: 0xfde2c4,
+    rimIntensity: 1.1,
+    rimPos: [-1.8, 2.4, -2.6],
+    exposure: 1.1,
+    darkBg: 0x141214,
+    lightBg: 0xf2ece7,
+    darkGround: 0x1b191b,
+    lightGround: 0xe8e1db,
+    fogNear: 6,
+    fogFar: 17,
+  },
 };
 
 // Reusable scratch vectors outside loop (zero GC)
@@ -58,6 +176,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     sceneObjects,
     sceneMode,
     isDark,
+    lightingEnv = 'studio',
+    qualityProfile = 'auto',
     isPlaying,
     animSpeed,
     showSkeleton,
@@ -69,6 +189,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
 ) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const lastFramedHeightRef = useRef<number | null>(null);
 
   // Refs synced from React props without tearing down WebGL context
   const stateRef = useRef({
@@ -90,6 +211,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     objGroup: THREE.Group;
     grid: THREE.GridHelper;
     shadowMat: THREE.MeshBasicMaterial;
+    groundMat: THREE.MeshStandardMaterial;
+    hemi: THREE.HemisphereLight;
+    key: THREE.DirectionalLight;
+    fill: THREE.DirectionalLight;
+    rim: THREE.DirectionalLight;
     skelHelper: THREE.SkeletonHelper | null;
     isSoftwareGl: boolean;
     transitioning: boolean;
@@ -101,17 +227,36 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     const ctx = sceneRef.current;
     if (!ctx) return;
     const cfg = CAMERA_PRESETS[preset];
-    // Adjust face target height to match actual character height dynamically
+    // Adjust camera distance and target height proportionally from infant (0.65m) to tall adult (2.05m)
     const h = stateRef.current.character?.getBuilt().landmarks.totalHeight ?? 1.65;
+    const hScale = THREE.MathUtils.clamp(h / 1.62, 0.42, 1.32);
+    const isPortraitViewport = ctx.camera.aspect < 0.85;
+    const aspectPad = isPortraitViewport ? 1.18 : 1.0;
+
     if (preset === 'face') {
-      ctx.desiredTarget.set(0, h * 0.88, 0);
-      ctx.desiredPos.set(0.14, h * 0.91, Math.max(0.58, h * 0.42));
+      const lm = stateRef.current.character?.getBuilt().landmarks;
+      const headH = lm ? Math.max(0.14, (lm.headTopY - lm.jawY) * 1.15) : h * 0.135;
+      const eyeY = lm ? lm.eyeY : h * 0.89;
+      ctx.desiredTarget.set(0, eyeY, 0);
+      ctx.desiredPos.set(
+        headH * 0.65,
+        eyeY + headH * 0.1,
+        Math.max(0.32, headH * 3.15 * aspectPad)
+      );
     } else if (sceneMode === 'object') {
       ctx.desiredTarget.set(0, 0.72, 0);
-      ctx.desiredPos.set(cfg.pos[0] * 1.15, cfg.pos[1] * 0.95, cfg.pos[2] * 1.15);
+      ctx.desiredPos.set(
+        cfg.pos[0] * 1.15 * aspectPad,
+        cfg.pos[1] * 0.95,
+        cfg.pos[2] * 1.15 * aspectPad
+      );
     } else {
-      ctx.desiredTarget.set(cfg.target[0], h * 0.52, cfg.target[2]);
-      ctx.desiredPos.set(cfg.pos[0], h * (cfg.pos[1] / 1.62), cfg.pos[2]);
+      ctx.desiredTarget.set(cfg.target[0], h * 0.51, cfg.target[2]);
+      ctx.desiredPos.set(
+        cfg.pos[0] * hScale * aspectPad,
+        h * (cfg.pos[1] / 1.62),
+        cfg.pos[2] * hScale * aspectPad
+      );
     }
     ctx.transitioning = true;
   };
@@ -152,6 +297,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
+    renderer.domElement.style.touchAction = 'none';
     container.appendChild(renderer.domElement);
 
     moonbloc.configureRenderer(renderer.capabilities.getMaxAnisotropy(), isSoftwareGl);
@@ -174,11 +320,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    // Balanced 3-point warm/cool lighting rig
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x262930, 0.95);
+    // Balanced 4-point lighting rig (hemisphere + key + soft fill + rim)
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x262930, 0.92);
     scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xfff1dc, 2.2);
+    const key = new THREE.DirectionalLight(0xfff1dc, 2.25);
     key.position.set(2.8, 4.4, 3.2);
     key.castShadow = !isSoftwareGl;
     key.shadow.mapSize.set(1024, 1024);
@@ -192,6 +338,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     key.shadow.bias = -0.0004;
     key.shadow.normalBias = 0.02;
     scene.add(key);
+
+    const fill = new THREE.DirectionalLight(0xdce9ff, 0.65);
+    fill.position.set(-3.2, 1.9, 2.6);
+    scene.add(fill);
 
     const rim = new THREE.DirectionalLight(0x93c5fd, 1.05);
     rim.position.set(-2.6, 2.6, -2.8);
@@ -256,9 +406,13 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     controls.target.set(0, 0.9, 0);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.07;
-    controls.minDistance = 0.4;
+    controls.minDistance = 0.28;
     controls.maxDistance = 12;
     controls.maxPolarAngle = Math.PI * 0.495;
+    controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
     controls.update();
 
     const ctx = {
@@ -270,6 +424,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       objGroup,
       grid,
       shadowMat,
+      groundMat,
+      hemi,
+      key,
+      fill,
+      rim,
       skelHelper: null as THREE.SkeletonHelper | null,
       isSoftwareGl,
       transitioning: false,
@@ -383,23 +542,64 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     };
   }, []);
 
-  // Sync Theme Colors
+  // Sync Theme Colors & Lighting Environment
   useEffect(() => {
     const ctx = sceneRef.current;
     if (!ctx) return;
-    const bg = isDark ? 0x0f1115 : 0xeef0f4;
+    const preset = LIGHTING_PRESETS[lightingEnv] ?? LIGHTING_PRESETS.studio;
+    const isLightEnv = lightingEnv === 'daylight';
+    const isDarkEnv = lightingEnv === 'dramatic';
+    const useLightSurface = isLightEnv || (!isDark && !isDarkEnv);
+
+    const bg = useLightSurface ? preset.lightBg : preset.darkBg;
+    const groundHex = useLightSurface ? preset.lightGround : preset.darkGround;
+
     ctx.scene.background = new THREE.Color(bg);
-    ctx.scene.fog = new THREE.Fog(bg, 6, 18);
-    ctx.scene.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh && (obj as THREE.Mesh).material && ((obj as THREE.Mesh).material as THREE.Material).name === 'StudioGround') {
-        ((obj as THREE.Mesh).material as THREE.MeshStandardMaterial).color.setHex(isDark ? 0x161920 : 0xe4e7ec);
-      }
-    });
+    ctx.scene.fog = new THREE.Fog(bg, preset.fogNear, preset.fogFar);
+    ctx.groundMat.color.setHex(groundHex);
+    ctx.renderer.toneMappingExposure = preset.exposure;
+
+    ctx.hemi.color.setHex(preset.hemiSky);
+    ctx.hemi.groundColor.setHex(preset.hemiGround);
+    ctx.hemi.intensity = preset.hemiIntensity;
+
+    ctx.key.color.setHex(preset.keyColor);
+    ctx.key.intensity = preset.keyIntensity;
+    ctx.key.position.set(...preset.keyPos);
+
+    ctx.fill.color.setHex(preset.fillColor);
+    ctx.fill.intensity = preset.fillIntensity;
+    ctx.fill.position.set(...preset.fillPos);
+
+    ctx.rim.color.setHex(preset.rimColor);
+    ctx.rim.intensity = preset.rimIntensity;
+    ctx.rim.position.set(...preset.rimPos);
+
     const gridMat = ctx.grid.material as THREE.LineBasicMaterial;
-    gridMat.color.setHex(isDark ? 0x3b4252 : 0x94a3b8);
-    gridMat.opacity = isDark ? 0.35 : 0.42;
-    ctx.shadowMat.opacity = isDark ? 0.85 : 0.48;
-  }, [isDark]);
+    gridMat.color.setHex(useLightSurface ? 0x94a3b8 : 0x3b4252);
+    gridMat.opacity = useLightSurface ? 0.36 : 0.34;
+    ctx.shadowMat.opacity = useLightSurface ? 0.44 : 0.85;
+  }, [isDark, lightingEnv]);
+
+  // Sync Quality Profile (shadow map resolution & pixel ratio)
+  useEffect(() => {
+    const ctx = sceneRef.current;
+    if (!ctx) return;
+    const cfg = resolveQualityConfig(qualityProfile, ctx.isSoftwareGl);
+    ctx.renderer.setPixelRatio(
+      ctx.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, cfg.recommendedDpr)
+    );
+    const targetShadowSize = ctx.isSoftwareGl ? 1024 : Math.min(4096, cfg.shadowMapSize);
+    const shadowsActive = !ctx.isSoftwareGl && cfg.shadowsEnabled;
+    ctx.renderer.shadowMap.enabled = shadowsActive;
+    ctx.key.castShadow = shadowsActive;
+    if (ctx.key.shadow.mapSize.x !== targetShadowSize || ctx.key.shadow.mapSize.y !== targetShadowSize) {
+      ctx.key.shadow.map?.dispose();
+      ctx.key.shadow.map = null;
+      ctx.key.shadow.mapSize.set(targetShadowSize, targetShadowSize);
+    }
+    ctx.renderer.shadowMap.needsUpdate = true;
+  }, [qualityProfile]);
 
   // Sync Grid visibility
   useEffect(() => {
@@ -429,6 +629,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         hMat.opacity = 0.9;
         ctx.skelHelper = helper;
         ctx.scene.add(helper);
+      }
+      // Dynamically reframe camera when switching between very different heights (e.g. baby vs adult)
+      const h = character.getBuilt().landmarks.totalHeight;
+      if (
+        lastFramedHeightRef.current === null ||
+        Math.abs(h - lastFramedHeightRef.current) > 0.22
+      ) {
+        lastFramedHeightRef.current = h;
+        rebuildCameraPreset('three_quarter');
       }
     }
   }, [character, sceneMode, showSkeleton]);
@@ -474,8 +683,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   }, [sceneObjects, sceneMode]);
 
   return (
-    <div className="relative h-full w-full overflow-hidden">
-      <div ref={mountRef} className="h-full w-full" />
+    <div className="relative h-full w-full touch-none overflow-hidden select-none">
+      <div ref={mountRef} className="h-full w-full touch-none" />
       {contextLost && (
         <div className="absolute inset-0 flex items-center justify-center bg-slate-900/90 text-sm text-slate-200">
           Contexte WebGL temporairement interrompu. Restauration en cours...

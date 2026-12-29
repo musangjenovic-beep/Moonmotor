@@ -126,23 +126,31 @@ const ENGINE_TOOLS = [
           properties: {
             style: {
               type: 'string',
-              enum: ['none', 'short_straight', 'long_straight', 'curly', 'afro', 'braids', 'dreadlocks'],
+              enum: ['none', 'short_straight', 'wavy', 'bangs', 'messy', 'long_straight', 'curly', 'afro', 'braids', 'dreadlocks'],
             },
             length: { type: 'number', description: '0.4 à 1.5' },
             density: { type: 'number', description: '0.4 à 1.3' },
             volume: { type: 'number', description: '0.7 à 1.5' },
             curlSize: { type: 'number', description: '0.5 à 1.6' },
             color: { type: 'string', description: 'Couleur hexadécimale cheveux.' },
+            secondaryColor: { type: 'string', description: 'Couleur hexadécimale des reflets ou pointes.' },
           },
         },
         body: {
           type: 'object',
           properties: {
-            height: { type: 'number', description: 'Taille en mètres (1.15 à 2.05).' },
+            gender: { type: 'string', enum: ['male', 'female', 'neutral'], description: 'Dimorphisme anatomique homme/femme.' },
+            age: { type: 'number', description: 'Âge exact en années (0.25 à 95).' },
+            ageGroup: {
+              type: 'string',
+              enum: ['infant', 'baby', 'toddler', 'child', 'preteen', 'teen', 'young_adult', 'adult', 'elder'],
+              description: 'Tranche d’âge pilotant proportions, peau et posture.',
+            },
+            height: { type: 'number', description: 'Taille en mètres (0.65 à 2.05).' },
             build: { type: 'string', enum: ['slim', 'average', 'athletic', 'curvy', 'broad'] },
             shoulderWidth: { type: 'number', description: '0.8 à 1.25' },
             hipWidth: { type: 'number', description: '0.8 à 1.3' },
-            headScale: { type: 'number', description: '0.8 à 1.35 (plus élevé pour enfant).' },
+            headScale: { type: 'number', description: '0.8 à 1.35 (laisser 1.0 pour que l’âge calcule le ratio).' },
             skinColor: { type: 'string', description: 'Couleur hexadécimale peau.' },
           },
         },
@@ -237,7 +245,7 @@ Règles strictes :
 1. Quand l'utilisateur décrit un personnage ou demande une modification, appelle réellement modifyCharacter avec uniquement les propriétés pertinentes en JSON valide (couleurs hexadécimales #rrggbb).
 2. Respecte les bornes numériques des paramètres.
 3. Si une capture 3D (snapshot) ou un rapport d'inspection est fourni, examine-le visuellement et corrige les incohérences éventuelles (proportions, coiffure, couleurs, contraste vêtements/peau).
-4. Si la demande concerne un enfant ou garçon, ajuste body.height (~1.42 à 1.58), body.headScale (~1.12 à 1.18) et archetype: "youth".
+4. Si la demande concerne un nourrisson, bébé, bambin, enfant, adolescent ou senior, règle body.age, body.ageGroup et body.height adapté (ex: ~0.68–0.82 pour bébé, ~1.22 pour enfant, ~1.71 pour senior), tout en gardant body.headScale à 1.0 car le moteur calcule automatiquement le ratio tête/corps. Règle aussi body.gender ("male", "female" ou "neutral").
 5. Réponds en français de façon concise et claire après tes appels d'outils.`;
 
 function getGeminiClient(): GoogleGenAI | null {

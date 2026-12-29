@@ -12,6 +12,7 @@ import {
 } from './CharacterEngine';
 import { buildObjectModel } from './ObjectEngine';
 import { buildCharacterAnimationClips } from './AnimationEngine';
+import { computeMorphologyProfile } from './MorphologyEngine';
 import { sampleLipSyncAt, textToLipSync } from './FacialEngine';
 import { inspectCharacter } from './InspectionEngine';
 import { exportObjectToGLB, triggerBlobDownload } from './Exporter';
@@ -71,7 +72,11 @@ export class CharacterInstance {
     this.built = buildCharacterModel(this.spec, this.matEngine, this.qualityConfig);
     this.parentContainer.add(this.built.root);
     this.mixer = new THREE.AnimationMixer(this.built.root);
-    this.clips = buildCharacterAnimationClips(this.built.rig);
+    const morph = computeMorphologyProfile(this.spec);
+    this.clips = buildCharacterAnimationClips(this.built.rig, {
+      motionEnergy: morph.motionEnergy,
+      spineStoopRad: morph.spineStoopRad,
+    });
     this.animate('idle', { fadeDuration: 0 });
   }
 
@@ -146,7 +151,11 @@ export class CharacterInstance {
     this.built = buildCharacterModel(this.spec, this.matEngine, this.qualityConfig);
     this.parentContainer.add(this.built.root);
     this.mixer = new THREE.AnimationMixer(this.built.root);
-    this.clips = buildCharacterAnimationClips(this.built.rig);
+    const morph = computeMorphologyProfile(this.spec);
+    this.clips = buildCharacterAnimationClips(this.built.rig, {
+      motionEnergy: morph.motionEnergy,
+      spineStoopRad: morph.spineStoopRad,
+    });
     this.activeAction = null;
     this.animate(prevAnim, { fadeDuration: 0 });
     this.setAnimationTime(prevTime);
@@ -400,8 +409,14 @@ export class CharacterInstance {
             return tempBuilt.root;
           })()
         : this.built.root;
+      const exportMorph = computeMorphologyProfile(this.spec);
       const exportClips = tempBuilt
-        ? Object.values(buildCharacterAnimationClips(tempBuilt.rig))
+        ? Object.values(
+            buildCharacterAnimationClips(tempBuilt.rig, {
+              motionEnergy: exportMorph.motionEnergy,
+              spineStoopRad: exportMorph.spineStoopRad,
+            })
+          )
         : Object.values(this.clips);
 
       const blob = await exportObjectToGLB(targetRoot, {
@@ -558,23 +573,30 @@ export class MoonblocEngine {
               properties: {
                 style: {
                   type: 'string',
-                  enum: ['none', 'short_straight', 'long_straight', 'curly', 'afro', 'braids', 'dreadlocks'],
+                  enum: ['none', 'short_straight', 'wavy', 'bangs', 'messy', 'long_straight', 'curly', 'afro', 'braids', 'dreadlocks'],
                 },
                 length: { type: 'number', description: '0.4 à 1.5' },
                 density: { type: 'number', description: '0.4 à 1.3' },
                 volume: { type: 'number', description: '0.7 à 1.5' },
                 curlSize: { type: 'number', description: '0.5 à 1.6' },
                 color: { type: 'string', description: 'Couleur hexadécimale des cheveux.' },
+                secondaryColor: { type: 'string', description: 'Couleur hexadécimale des reflets ou pointes.' },
               },
             },
             body: {
               type: 'object',
               properties: {
                 gender: { type: 'string', enum: ['male', 'female', 'neutral'], description: 'Dimorphisme anatomique homme/femme.' },
-                height: { type: 'number', description: 'Taille en mètres (1.15 à 2.05).' },
+                age: { type: 'number', description: 'Âge exact en années (0.25 à 95).' },
+                ageGroup: {
+                  type: 'string',
+                  enum: ['infant', 'baby', 'toddler', 'child', 'preteen', 'teen', 'young_adult', 'adult', 'elder'],
+                  description: 'Tranche d’âge pilotant les proportions anatomiques, la peau et la posture.',
+                },
+                height: { type: 'number', description: 'Taille en mètres (0.65 à 2.05).' },
                 build: { type: 'string', enum: ['slim', 'average', 'athletic', 'curvy', 'broad'] },
                 shoulderWidth: { type: 'number', description: '0.8 à 1.25' },
-                headScale: { type: 'number', description: '0.8 à 1.35 (plus élevé pour enfant).' },
+                headScale: { type: 'number', description: '0.8 à 1.35 (laisser 1.0 pour que l’âge calcule le ratio automatiquement).' },
                 skinColor: { type: 'string', description: 'Couleur hexadécimale de la peau.' },
               },
             },

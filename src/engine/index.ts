@@ -5,6 +5,7 @@
 
 export * from './types';
 export * from './QualityProfile';
+export * from './MorphologyEngine';
 export * from './GeometryEngine';
 export * from './MaterialEngine';
 export * from './SkeletonEngine';

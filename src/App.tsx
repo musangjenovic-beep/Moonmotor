@@ -22,7 +22,9 @@ import {
   type DeepPartial,
   type FacialTargetName,
   type InspectionReport,
+  type LightingEnvironment,
   type ObjectSpec,
+  type QualityProfileName,
   type SavedProject,
 } from './engine';
 import { Viewport3D, type CameraPreset, type Viewport3DHandle } from './components/Viewport3D';
@@ -55,6 +57,21 @@ const CAMERA_BTNS: Array<{ id: CameraPreset; label: string }> = [
   { id: 'face', label: 'Visage' },
 ];
 
+const LIGHTING_OPTIONS: Array<{ id: LightingEnvironment; label: string }> = [
+  { id: 'studio', label: 'Studio' },
+  { id: 'daylight', label: 'Jour' },
+  { id: 'dramatic', label: 'Dramatique' },
+  { id: 'portrait', label: 'Portrait' },
+];
+
+const QUALITY_OPTIONS: Array<{ id: QualityProfileName; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'mobile', label: 'Mobile' },
+  { id: 'balanced', label: 'Équilibré' },
+  { id: 'high', label: 'Haute' },
+  { id: 'max', label: 'Max' },
+];
+
 function loadSavedProjects(): SavedProject[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_PROJECTS);
@@ -80,9 +97,15 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<StudioTab>('character');
-  const [drawerOpen, setDrawerOpen] = useState(true);
-  const [bottomOpen, setBottomOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [bottomOpen, setBottomOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 640 : true
+  );
   const [sceneMode, setSceneMode] = useState<'character' | 'object' | 'mixed'>('character');
+  const [lightingEnv, setLightingEnv] = useState<LightingEnvironment>('studio');
+  const [qualityProfile, setQualityProfile] = useState<QualityProfileName>('auto');
 
   const [spec, setSpec] = useState<CharacterSpec>(DEMO_CHARACTER_PRESETS[0]);
   const [objects, setObjects] = useState<ObjectSpec[]>(DEFAULT_OBJECTS);
@@ -171,6 +194,20 @@ export default function App() {
     return r;
   }, []);
 
+  const handleQualityChange = useCallback(
+    (next: QualityProfileName) => {
+      setQualityProfile(next);
+      const resolved = moonbloc.setQualityProfile(next, true);
+      const inst = charRef.current;
+      if (inst) {
+        setSpec(inst.getSpec());
+        setReport(inst.inspect());
+      }
+      showToast(`Qualité : ${resolved.label}`);
+    },
+    [showToast]
+  );
+
   const handleExportGLB = useCallback(async () => {
     const inst = charRef.current;
     if (!inst || exporting) return;
@@ -241,13 +278,13 @@ export default function App() {
 
   return (
     <div className="flex h-full w-full flex-col bg-[#F4F5F7] text-[#181B20] dark:bg-[#0F1115] dark:text-[#ECEEF2]">
-      {/* Single-row top bar */}
-      <header className="flex h-13 shrink-0 items-center justify-between gap-6 border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-[#171A21]">
-        <div className="text-sm font-semibold tracking-tight whitespace-nowrap shrink-0">
-          Moonbloc 3D Engine
+      {/* Single-row top bar (horizontally scrollable nav on mobile) */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:h-13 sm:gap-4 sm:px-4 dark:border-slate-800 dark:bg-[#171A21]">
+        <div className="shrink-0 whitespace-nowrap text-xs font-semibold tracking-tight sm:text-sm">
+          Moonbloc <span className="hidden sm:inline">3D Engine</span>
         </div>
 
-        <nav className="flex items-center gap-1 overflow-x-auto">
+        <nav className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto sm:flex-none">
           {NAV_TABS.map((t) => (
             <button
               key={t.id}
@@ -257,7 +294,7 @@ export default function App() {
                 setDrawerOpen(true);
                 if (t.id === 'inspection') handleInspect();
               }}
-              className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors sm:px-3 sm:text-xs ${
                 activeTab === t.id && drawerOpen
                   ? 'bg-blue-600 text-white'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-[#1E222B] dark:hover:text-slate-100'
@@ -268,7 +305,7 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => setIsDark((d) => !d)}
@@ -283,10 +320,11 @@ export default function App() {
             type="button"
             onClick={handleExportGLB}
             disabled={exporting}
-            className="flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-500 disabled:opacity-50"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-500 disabled:opacity-50 sm:px-3"
           >
             <Download className="h-3.5 w-3.5" />
-            {exporting ? 'Export...' : 'Exporter GLB'}
+            <span className="hidden sm:inline">{exporting ? 'Export...' : 'Exporter GLB'}</span>
+            <span className="sm:hidden">{exporting ? '...' : 'GLB'}</span>
           </button>
         </div>
       </header>
@@ -301,6 +339,8 @@ export default function App() {
             sceneObjects={objects}
             sceneMode={sceneMode}
             isDark={isDark}
+            lightingEnv={lightingEnv}
+            qualityProfile={qualityProfile}
             isPlaying={isPlaying}
             animSpeed={animSpeed}
             showSkeleton={showSkeleton}
@@ -312,35 +352,65 @@ export default function App() {
             }}
           />
 
-          {/* Compact camera view selector (top-left) */}
-          <div className="pointer-events-auto absolute top-3 left-3 flex items-center gap-1 rounded-md border border-slate-200/80 bg-white/95 p-1 shadow-sm dark:border-slate-700/80 dark:bg-[#171A21]/95">
-            {CAMERA_BTNS.map((c) => (
+          {/* Compact camera, lighting & quality toolbar (top-left) */}
+          <div className="pointer-events-auto absolute top-2.5 left-2.5 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-1.5 md:max-w-[calc(100%-1.5rem)]">
+            <div className="flex items-center gap-0.5 overflow-x-auto rounded-md border border-slate-200/80 bg-white/95 p-1 shadow-sm dark:border-slate-700/80 dark:bg-[#171A21]/95">
+              {CAMERA_BTNS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => viewportRef.current?.setCameraPreset(c.id)}
+                  className="whitespace-nowrap rounded px-1.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 sm:px-2 dark:text-slate-300 dark:hover:bg-[#1E222B] dark:hover:text-white"
+                >
+                  {c.label}
+                </button>
+              ))}
               <button
-                key={c.id}
                 type="button"
-                onClick={() => viewportRef.current?.setCameraPreset(c.id)}
-                className="whitespace-nowrap rounded px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#1E222B] dark:hover:text-white"
+                onClick={() => setShowGrid((g) => !g)}
+                title="Afficher/masquer la grille"
+                className={`rounded p-1 transition-colors ${
+                  showGrid
+                    ? 'bg-blue-600/15 text-blue-600 dark:text-blue-400'
+                    : 'text-slate-400 hover:text-slate-600'
+                }`}
               >
-                {c.label}
+                <Grid className="h-3.5 w-3.5" />
               </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setShowGrid((g) => !g)}
-              title="Afficher/masquer la grille"
-              className={`rounded p-1 transition-colors ${
-                showGrid
-                  ? 'bg-blue-600/15 text-blue-600 dark:text-blue-400'
-                  : 'text-slate-400 hover:text-slate-600'
-              }`}
-            >
-              <Grid className="h-3.5 w-3.5" />
-            </button>
+            </div>
+
+            <div className="flex items-center gap-1 rounded-md border border-slate-200/80 bg-white/95 p-1 shadow-sm dark:border-slate-700/80 dark:bg-[#171A21]/95">
+              <select
+                value={lightingEnv}
+                onChange={(e) => setLightingEnv(e.target.value as LightingEnvironment)}
+                aria-label="Environnement lumineux"
+                className="rounded bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-slate-700 outline-none dark:text-slate-200"
+              >
+                {LIGHTING_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id} className="dark:bg-[#171A21]">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <span className="h-3.5 w-px bg-slate-200 dark:bg-slate-700" />
+              <select
+                value={qualityProfile}
+                onChange={(e) => handleQualityChange(e.target.value as QualityProfileName)}
+                aria-label="Profil de qualité"
+                className="rounded bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-slate-700 outline-none dark:text-slate-200"
+              >
+                {QUALITY_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id} className="dark:bg-[#171A21]">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {/* Subtle toast feedback */}
           {toast && (
-            <div className="pointer-events-none absolute top-3 right-3 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 shadow-sm dark:border-slate-700 dark:bg-[#171A21] dark:text-slate-100">
+            <div className="pointer-events-none absolute top-14 left-1/2 z-30 -translate-x-1/2 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 shadow-sm md:top-3 md:right-3 md:left-auto md:translate-x-0 dark:border-slate-700 dark:bg-[#171A21] dark:text-slate-100">
               {toast}
             </div>
           )}
@@ -350,15 +420,19 @@ export default function App() {
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
-              className="absolute top-3 right-3 flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-[#171A21] dark:text-slate-200"
+              className="absolute top-2.5 right-2.5 flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-[#171A21] dark:text-slate-200"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              Panneau
+              <span className="hidden sm:inline">Panneau</span>
             </button>
           )}
 
-          {/* Collapsible bottom animation & playback bar */}
-          <div className="pointer-events-auto absolute bottom-3 left-1/2 flex -translate-x-1/2 flex-col items-center">
+          {/* Collapsible bottom animation & playback bar (hidden while mobile bottom sheet is open) */}
+          <div
+            className={`pointer-events-auto absolute bottom-3 left-1/2 flex -translate-x-1/2 flex-col items-center ${
+              drawerOpen ? 'hidden md:flex' : 'flex'
+            }`}
+          >
             <button
               type="button"
               onClick={() => setBottomOpen((o) => !o)}
@@ -428,10 +502,11 @@ export default function App() {
           </div>
         </main>
 
-        {/* Collapsible right inspector drawer */}
+        {/* Collapsible inspector drawer (bottom sheet on mobile, right sidebar on desktop) */}
         {drawerOpen && (
-          <aside className="flex w-[320px] shrink-0 flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-[#171A21]">
-            <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800">
+          <aside className="absolute inset-x-0 bottom-0 z-20 flex max-h-[48vh] w-full shrink-0 flex-col rounded-t-2xl border-t border-slate-200 bg-white shadow-xl md:static md:max-h-none md:w-[320px] md:rounded-none md:border-t-0 md:border-l md:shadow-none dark:border-slate-800 dark:bg-[#171A21]">
+            <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-slate-300 md:hidden dark:bg-slate-700" />
+            <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-2 md:py-2.5 dark:border-slate-800">
               <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                 {NAV_TABS.find((t) => t.id === activeTab)?.label}
               </div>
@@ -442,7 +517,8 @@ export default function App() {
                 title="Replier le panneau"
                 aria-label="Replier le panneau"
               >
-                <ChevronRight className="h-4 w-4" />
+                <ChevronDown className="h-4 w-4 md:hidden" />
+                <ChevronRight className="hidden h-4 w-4 md:block" />
               </button>
             </div>
 

@@ -122,7 +122,7 @@ export const QUALITY_PRESETS: Record<ResolvedQualityProfile, QualityConfig> = {
     maxVoxels: 190_000,
     hairTuftScale: 1.35,
     smoothScale: 1.2,
-    textureSize: 512,
+    textureSize: 1024,
     recommendedDpr: 2.0,
     shadowMapSize: 4096,
     shadowsEnabled: true,
@@ -191,6 +191,7 @@ export function resolveQualityConfig(
   const base = QUALITY_PRESETS[concrete] ?? QUALITY_PRESETS.balanced;
   return {
     ...base,
+    textureSize: isSoftwareGl ? Math.min(512, base.textureSize) : base.textureSize,
     regionScale: { ...base.regionScale },
   };
 }
@@ -300,17 +301,25 @@ export function computeHairComplexity(
       ? 1.24
       : style === 'curly'
         ? 1.12
-        : style === 'braids'
+        : style === 'wavy'
           ? 1.08
-          : style === 'dreadlocks'
-            ? 1.04
-            : style === 'long_straight'
-              ? 0.98
-              : style === 'short_straight'
-                ? 0.9
-                : 0.7;
+          : style === 'braids'
+            ? 1.08
+            : style === 'messy'
+              ? 1.04
+              : style === 'bangs'
+                ? 1.02
+                : style === 'dreadlocks'
+                  ? 1.04
+                  : style === 'long_straight'
+                    ? 0.98
+                    : style === 'short_straight'
+                      ? 0.9
+                      : 0.7;
   // Tighter curls (smaller curlSize) and higher volume/density need finer grid detail
-  const curlFactor = style === 'afro' || style === 'curly' ? 1.18 - Math.min(1.4, curlSize) * 0.16 : 1.0;
+  const curlFactor = style === 'afro' || style === 'curly' || style === 'wavy'
+    ? 1.16 - Math.min(1.4, curlSize) * 0.14
+    : 1.0;
   const volFactor = 0.86 + Math.min(1.6, volume) * 0.14;
   const densFactor = 0.9 + Math.min(1.4, density) * 0.1;
   const lenFactor = 0.92 + Math.min(1.6, length) * 0.08;

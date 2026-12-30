@@ -40,6 +40,7 @@ import { RigFacePanel } from './components/RigFacePanel';
 import { AiStudioPanel } from './components/AiStudioPanel';
 import { InspectionPanel } from './components/InspectionPanel';
 import { ValidationLabPanel } from './components/ValidationLabPanel';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
 type StudioTab = 'character' | 'objects' | 'rig' | 'ai' | 'inspection' | 'lab';
 
@@ -326,6 +327,10 @@ export default function App() {
             {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
 
+          <PWAInstallButton
+            onInstalled={() => showToast('Application installée pour une utilisation hors ligne.')}
+          />
+
           <button
             type="button"
             onClick={handleExportGLB}
@@ -610,6 +615,7 @@ export default function App() {
           </aside>
         )}
       </div>
+      <OfflineIndicator />
     </div>
   );
 }

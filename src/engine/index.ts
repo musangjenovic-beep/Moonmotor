@@ -16,4 +16,5 @@ export * from './AnimationEngine';
 export * from './InspectionEngine';
 export * from './Exporter';
 export * from './presets';
+export type { HairGroupMetadata, HairFollicle, ScalpZone } from './HairEngine';
 export { MoonblocEngine, CharacterInstance, moonbloc } from './MoonblocEngine';

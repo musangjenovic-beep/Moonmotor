@@ -90,10 +90,22 @@ export interface MorphologyProfile {
   spineStoopRad: number;
   /** Additional skin roughness shift (-0.04 baby soft .. +0.07 elder matte dry) */
   skinRoughnessDelta: number;
-  /** Subtle nasolabial fold & facial maturity depth (0..1) */
+  /** Subtle elder/mature nasolabial depth (0..1) */
   nasolabialDepth: number;
   /** Subtle cheek/jowl gravity softening in elders (0..1) */
   jowlSoftness: number;
+  /** Natural forehead inclination default (-0.3 infant bossing .. +0.35 adult male) */
+  foreheadSlopeDefault: number;
+  /** Posterior occipital cranial projection multiplier */
+  occipitalProj: number;
+  /** Parietal cranial bossing relative to frontal width */
+  parietalBroadness: number;
+  /** Temporal fossa concavity strength (0 infant .. 0.85 elder) */
+  temporalHollow: number;
+  /** Submalar/buccal hollow contrast (-0.35 infant Bichat .. +0.75 elder) */
+  buccalHollow: number;
+  /** Suboccipital & submental undercut crispness (0.45 infant .. 1.0 adult) */
+  nuchalUndercut: number;
   /** Suggested natural hair graying blend (0..1, mostly >52 years) */
   naturalGraying: number;
   /** Animation energy multiplier (1.18 child .. 1.0 adult .. 0.68 elder) */
@@ -129,6 +141,12 @@ interface AnchorRow {
   skinRoughnessDelta: number;
   nasolabialDepth: number;
   jowlSoftness: number;
+  foreheadSlopeDefault: number;
+  occipitalProj: number;
+  parietalBroadness: number;
+  temporalHollow: number;
+  buccalHollow: number;
+  nuchalUndercut: number;
   naturalGraying: number;
   motionEnergy: number;
 }
@@ -148,7 +166,9 @@ const ANCHORS: AnchorRow[] = [
     hipsYFrac: 0.445, bellySoftness: 0.85, limbSoftness: 1.24,
     handScaleMul: 1.06, footScaleMul: 1.04,
     spineStoopRad: 0.0, skinRoughnessDelta: -0.04,
-    nasolabialDepth: 0.0, jowlSoftness: 0.0, naturalGraying: 0.0, motionEnergy: 0.85,
+    nasolabialDepth: 0.0, jowlSoftness: 0.0,
+    foreheadSlopeDefault: -0.28, occipitalProj: 1.14, parietalBroadness: 1.12, temporalHollow: 0.04, buccalHollow: -0.4, nuchalUndercut: 0.42,
+    naturalGraying: 0.0, motionEnergy: 0.85,
   },
   {
     age: 2, // Baby
@@ -164,7 +184,9 @@ const ANCHORS: AnchorRow[] = [
     hipsYFrac: 0.462, bellySoftness: 0.66, limbSoftness: 1.16,
     handScaleMul: 1.04, footScaleMul: 1.03,
     spineStoopRad: 0.0, skinRoughnessDelta: -0.03,
-    nasolabialDepth: 0.0, jowlSoftness: 0.0, naturalGraying: 0.0, motionEnergy: 1.12,
+    nasolabialDepth: 0.0, jowlSoftness: 0.0,
+    foreheadSlopeDefault: -0.18, occipitalProj: 1.1, parietalBroadness: 1.09, temporalHollow: 0.08, buccalHollow: -0.32, nuchalUndercut: 0.52,
+    naturalGraying: 0.0, motionEnergy: 1.12,
   },
   {
     age: 4.5, // Toddler
@@ -180,7 +202,9 @@ const ANCHORS: AnchorRow[] = [
     hipsYFrac: 0.48, bellySoftness: 0.38, limbSoftness: 1.07,
     handScaleMul: 1.02, footScaleMul: 1.02,
     spineStoopRad: 0.0, skinRoughnessDelta: -0.02,
-    nasolabialDepth: 0.0, jowlSoftness: 0.0, naturalGraying: 0.0, motionEnergy: 1.2,
+    nasolabialDepth: 0.0, jowlSoftness: 0.0,
+    foreheadSlopeDefault: -0.06, occipitalProj: 1.07, parietalBroadness: 1.06, temporalHollow: 0.15, buccalHollow: -0.18, nuchalUndercut: 0.64,
+    naturalGraying: 0.0, motionEnergy: 1.2,
   },
   {
     age: 8, // Child
@@ -196,7 +220,9 @@ const ANCHORS: AnchorRow[] = [
     hipsYFrac: 0.498, bellySoftness: 0.16, limbSoftness: 1.0,
     handScaleMul: 1.0, footScaleMul: 1.02,
     spineStoopRad: 0.0, skinRoughnessDelta: -0.01,
-    nasolabialDepth: 0.05, jowlSoftness: 0.0, naturalGraying: 0.0, motionEnergy: 1.18,
+    nasolabialDepth: 0.05, jowlSoftness: 0.0,
+    foreheadSlopeDefault: 0.04, occipitalProj: 1.04, parietalBroadness: 1.03, temporalHollow: 0.24, buccalHollow: 0.0, nuchalUndercut: 0.76,
+    naturalGraying: 0.0, motionEnergy: 1.18,
   },
   {
     age: 12, // Preteen
@@ -212,7 +238,9 @@ const ANCHORS: AnchorRow[] = [
     hipsYFrac: 0.506, bellySoftness: 0.06, limbSoftness: 0.96,
     handScaleMul: 1.0, footScaleMul: 1.02,
     spineStoopRad: 0.0, skinRoughnessDelta: 0.0,
-    nasolabialDepth: 0.08, jowlSoftness: 0.0, naturalGraying: 0.0, motionEnergy: 1.1,
+    nasolabialDepth: 0.08, jowlSoftness: 0.0,
+    foreheadSlopeDefault: 0.14, occipitalProj: 1.02, parietalBroadness: 1.01, temporalHollow: 0.36, buccalHollow: 0.16, nuchalUndercut: 0.86,
+    naturalGraying: 0.0, motionEnergy: 1.1,
   },
   {
     age: 16, // Teen
@@ -228,7 +256,9 @@ const ANCHORS: AnchorRow[] = [
     hipsYFrac: 0.512, bellySoftness: 0.0, limbSoftness: 0.97,
     handScaleMul: 1.0, footScaleMul: 1.01,
     spineStoopRad: 0.0, skinRoughnessDelta: 0.0,
-    nasolabialDepth: 0.12, jowlSoftness: 0.0, naturalGraying: 0.0, motionEnergy: 1.06,
+    nasolabialDepth: 0.12, jowlSoftness: 0.0,
+    foreheadSlopeDefault: 0.22, occipitalProj: 1.0, parietalBroadness: 1.0, temporalHollow: 0.48, buccalHollow: 0.34, nuchalUndercut: 0.95,
+    naturalGraying: 0.0, motionEnergy: 1.06,
   },
   {
     age: 24, // Young adult
@@ -244,7 +274,9 @@ const ANCHORS: AnchorRow[] = [
     hipsYFrac: 0.513, bellySoftness: 0.0, limbSoftness: 1.0,
     handScaleMul: 1.0, footScaleMul: 1.0,
     spineStoopRad: 0.0, skinRoughnessDelta: 0.0,
-    nasolabialDepth: 0.18, jowlSoftness: 0.0, naturalGraying: 0.0, motionEnergy: 1.0,
+    nasolabialDepth: 0.18, jowlSoftness: 0.0,
+    foreheadSlopeDefault: 0.28, occipitalProj: 1.0, parietalBroadness: 1.0, temporalHollow: 0.58, buccalHollow: 0.48, nuchalUndercut: 1.0,
+    naturalGraying: 0.0, motionEnergy: 1.0,
   },
   {
     age: 42, // Adult
@@ -260,7 +292,9 @@ const ANCHORS: AnchorRow[] = [
     hipsYFrac: 0.51, bellySoftness: 0.12, limbSoftness: 1.01,
     handScaleMul: 1.0, footScaleMul: 1.0,
     spineStoopRad: 0.015, skinRoughnessDelta: 0.025,
-    nasolabialDepth: 0.42, jowlSoftness: 0.16, naturalGraying: 0.08, motionEnergy: 0.94,
+    nasolabialDepth: 0.42, jowlSoftness: 0.16,
+    foreheadSlopeDefault: 0.3, occipitalProj: 1.0, parietalBroadness: 1.0, temporalHollow: 0.64, buccalHollow: 0.52, nuchalUndercut: 0.98,
+    naturalGraying: 0.08, motionEnergy: 0.94,
   },
   {
     age: 62, // Early elder
@@ -276,7 +310,9 @@ const ANCHORS: AnchorRow[] = [
     hipsYFrac: 0.505, bellySoftness: 0.26, limbSoftness: 0.97,
     handScaleMul: 1.01, footScaleMul: 1.0,
     spineStoopRad: 0.065, skinRoughnessDelta: 0.055,
-    nasolabialDepth: 0.72, jowlSoftness: 0.48, naturalGraying: 0.52, motionEnergy: 0.78,
+    nasolabialDepth: 0.72, jowlSoftness: 0.48,
+    foreheadSlopeDefault: 0.32, occipitalProj: 0.99, parietalBroadness: 0.99, temporalHollow: 0.76, buccalHollow: 0.68, nuchalUndercut: 0.88,
+    naturalGraying: 0.52, motionEnergy: 0.78,
   },
   {
     age: 82, // Elder
@@ -292,7 +328,9 @@ const ANCHORS: AnchorRow[] = [
     hipsYFrac: 0.5, bellySoftness: 0.34, limbSoftness: 0.93,
     handScaleMul: 1.02, footScaleMul: 1.0,
     spineStoopRad: 0.135, skinRoughnessDelta: 0.08,
-    nasolabialDepth: 0.96, jowlSoftness: 0.78, naturalGraying: 0.88, motionEnergy: 0.64,
+    nasolabialDepth: 0.96, jowlSoftness: 0.78,
+    foreheadSlopeDefault: 0.34, occipitalProj: 0.98, parietalBroadness: 0.99, temporalHollow: 0.88, buccalHollow: 0.82, nuchalUndercut: 0.8,
+    naturalGraying: 0.88, motionEnergy: 0.64,
   },
 ];
 
@@ -420,6 +458,12 @@ export function computeMorphologyProfile(spec: CharacterSpec): MorphologyProfile
     skinRoughnessDelta: row.skinRoughnessDelta,
     nasolabialDepth: row.nasolabialDepth,
     jowlSoftness: row.jowlSoftness,
+    foreheadSlopeDefault: row.foreheadSlopeDefault + (isMale ? 0.1 : isFemale ? -0.09 : 0) * d,
+    occipitalProj: row.occipitalProj,
+    parietalBroadness: row.parietalBroadness,
+    temporalHollow: row.temporalHollow,
+    buccalHollow: row.buccalHollow + (isMale ? 0.08 : isFemale ? -0.08 : 0) * d,
+    nuchalUndercut: row.nuchalUndercut,
     naturalGraying: row.naturalGraying,
     motionEnergy: row.motionEnergy,
   };

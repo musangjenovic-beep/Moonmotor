@@ -43,7 +43,19 @@ export interface TopologyStats {
   triangles: number;
   degenerateTriangles: number;
   zeroLengthNormals: number;
+  nonUnitNormals: number;
+  invertedNormals: number;
+  microTriangles: number;
   boundingBox: THREE.Box3;
+}
+
+export interface MeshTopologyDiagnostic extends TopologyStats {
+  meshName: string;
+  degenerateIndices: number[];
+  degeneratePositions: Array<[number, number, number]>;
+  badNormalIndices: number[];
+  badNormalPositions: Array<[number, number, number]>;
+  probableOrigin: string;
 }
 
 export interface SDFExtractOptions {
@@ -296,41 +308,22 @@ export function extractSurfaceNetsSDF(
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setIndex(indices);
 
-  // Taubin smoothing removes Surface Nets cell facets while preserving sculpted volume!
-  const iters = options.smoothIterations ?? 5;
-  if (iters > 0 && positions.length > 0 && indices.length > 0) {
-    taubinSmooth(geo, iters, 0.5, -0.53);
-  }
-
-  // Analytical SDF gradient normals = silky-smooth studio shading!
-  const posAttr = geo.attributes.position as THREE.BufferAttribute;
-  const normals = new Float32Array(posAttr.count * 3);
-  const eps = Math.min(dx, dy, dz) * 0.45;
-  const evalFn = (x: number, y: number, z: number) => sdf(options.mirrorX ? Math.abs(x) : x, y, z);
-
-  for (let i = 0; i < posAttr.count; i++) {
-    const px = posAttr.getX(i);
-    const py = posAttr.getY(i);
-    const pz = posAttr.getZ(i);
-    const gx = evalFn(px + eps, py, pz) - evalFn(px - eps, py, pz);
-    const gy = evalFn(px, py + eps, pz) - evalFn(px, py - eps, pz);
-    const gz = evalFn(px, py, pz + eps) - evalFn(px, py, pz - eps);
-    const len = Math.hypot(gx, gy, gz) || 1;
-    normals[i * 3] = gx / len;
-    normals[i * 3 + 1] = gy / len;
-    normals[i * 3 + 2] = gz / len;
-  }
-  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-
-  // Verify triangle winding agrees with SDF outward normals
+  // Verify triangle winding agrees with SDF outward normals BEFORE Taubin smoothing
   const idx = geo.index!;
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
   const c = new THREE.Vector3();
   const ab = new THREE.Vector3();
   const ac = new THREE.Vector3();
+  const bc = new THREE.Vector3();
   const fn = new THREE.Vector3();
   const sn = new THREE.Vector3();
+
+  const evalFn = (x: number, y: number, z: number) => sdf(options.mirrorX ? Math.abs(x) : x, y, z);
+  const eps = Math.min(dx, dy, dz) * 0.45;
+  const posAttr = geo.attributes.position as THREE.BufferAttribute;
+
+  // Measure SDF outward direction at vertices and flip index winding globally if needed
   let flipScore = 0;
   const sampleCount = Math.min(400, Math.floor(idx.count / 3));
   for (let t = 0; t < sampleCount; t++) {
@@ -343,7 +336,10 @@ export function extractSurfaceNetsSDF(
     ab.subVectors(b, a);
     ac.subVectors(c, a);
     fn.crossVectors(ab, ac);
-    sn.set(normals[i0 * 3], normals[i0 * 3 + 1], normals[i0 * 3 + 2]);
+    const gx = evalFn(a.x + eps, a.y, a.z) - evalFn(a.x - eps, a.y, a.z);
+    const gy = evalFn(a.x, a.y + eps, a.z) - evalFn(a.x, a.y - eps, a.z);
+    const gz = evalFn(a.x, a.y, a.z + eps) - evalFn(a.x, a.y, a.z - eps);
+    sn.set(gx, gy, gz);
     flipScore += fn.dot(sn);
   }
   if (flipScore < 0) {
@@ -355,6 +351,92 @@ export function extractSurfaceNetsSDF(
     }
     idx.needsUpdate = true;
   }
+
+  // Taubin smoothing removes Surface Nets cell facets while preserving sculpted volume!
+  const iters = options.smoothIterations ?? 5;
+  if (iters > 0 && positions.length > 0 && indices.length > 0) {
+    taubinSmooth(geo, iters, 0.5, -0.53);
+  }
+
+  // Filter out any near-zero/sliver quad-diagonal triangles caused by tight SDF creases after smoothing,
+  // and ensure every surviving triangle's winding agrees with the outward SDF gradient.
+  const cleanedIndices: number[] = [];
+  for (let t = 0; t < Math.floor(idx.count / 3); t++) {
+    const i0 = idx.getX(t * 3);
+    const i1 = idx.getX(t * 3 + 1);
+    const i2 = idx.getX(t * 3 + 2);
+    if (i0 === i1 || i1 === i2 || i0 === i2) continue;
+    a.fromBufferAttribute(posAttr, i0);
+    b.fromBufferAttribute(posAttr, i1);
+    c.fromBufferAttribute(posAttr, i2);
+    ab.subVectors(b, a);
+    ac.subVectors(c, a);
+    bc.subVectors(c, b);
+    fn.crossVectors(ab, ac);
+    const lsq = fn.lengthSq();
+    const maxE2 = Math.max(ab.lengthSq(), ac.lengthSq(), bc.lengthSq());
+    if (lsq >= 1e-16 && maxE2 > 1e-14 && Math.sqrt(lsq) / maxE2 >= 0.01) {
+      fn.normalize();
+      const cx = (a.x + b.x + c.x) / 3;
+      const cy = (a.y + b.y + c.y) / 3;
+      const cz = (a.z + b.z + c.z) / 3;
+      sn.set(
+        evalFn(cx + eps, cy, cz) - evalFn(cx - eps, cy, cz),
+        evalFn(cx, cy + eps, cz) - evalFn(cx, cy - eps, cz),
+        evalFn(cx, cy, cz + eps) - evalFn(cx, cy, cz - eps)
+      );
+      if (sn.lengthSq() > 1e-10 && fn.dot(sn.normalize()) < -0.55) {
+        cleanedIndices.push(i0, i2, i1);
+      } else {
+        cleanedIndices.push(i0, i1, i2);
+      }
+    }
+  }
+  if (cleanedIndices.length !== idx.count) {
+    geo.setIndex(cleanedIndices);
+  } else {
+    geo.setIndex(cleanedIndices);
+  }
+
+  // Blend analytical SDF gradient normals with post-Taubin smooth geometric normals,
+  // ensuring every vertex normal remains unit-length and coherent with adjacent triangle faces.
+  geo.computeVertexNormals();
+  const geoNormAttr = geo.attributes.normal as THREE.BufferAttribute;
+  const normals = new Float32Array(posAttr.count * 3);
+  const gNorm = new THREE.Vector3();
+  for (let i = 0; i < posAttr.count; i++) {
+    const px = posAttr.getX(i);
+    const py = posAttr.getY(i);
+    const pz = posAttr.getZ(i);
+    const gx = evalFn(px + eps, py, pz) - evalFn(px - eps, py, pz);
+    const gy = evalFn(px, py + eps, pz) - evalFn(px, py - eps, pz);
+    const gz = evalFn(px, py, pz + eps) - evalFn(px, py, pz - eps);
+    sn.set(gx, gy, gz);
+    const sLenSq = sn.lengthSq();
+    gNorm.fromBufferAttribute(geoNormAttr, i);
+    const gLenSq = gNorm.lengthSq();
+    if (gLenSq > 1e-8) gNorm.normalize();
+    if (sLenSq > 1e-10) {
+      sn.normalize();
+      if (gLenSq > 1e-8) {
+        const align = sn.dot(gNorm);
+        if (align < 0.35) {
+          // Tight anatomical creases or thin clothing walls follow smoothed surface orientation safely
+          sn.copy(gNorm);
+        } else {
+          sn.lerp(gNorm, align < 0.75 ? 0.55 : 0.35).normalize();
+        }
+      }
+    } else if (gLenSq > 1e-8) {
+      sn.copy(gNorm);
+    } else {
+      sn.set(0, 1, 0);
+    }
+    normals[i * 3] = sn.x;
+    normals[i * 3 + 1] = sn.y;
+    normals[i * 3 + 2] = sn.z;
+  }
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
 
   // Generate clean continuous UVs so skin/fabric normal & roughness maps render crisp
   assignProjectedUVs(geo, options.uvMode ?? 'cylindrical');
@@ -635,18 +717,21 @@ export function computeParallelTransportFrames(
   return { tangents, normals, binormals };
 }
 
-/** Ensures no degenerate zero-length vertex normals remain on fine tapered hair tips */
-function sanitizeGeometryNormals(geo: THREE.BufferGeometry, fallbackDir = new THREE.Vector3(0, 1, 0)): void {
+/** Ensures no degenerate zero-length or non-unit vertex normals remain on sculpted surfaces */
+export function sanitizeGeometryNormals(geo: THREE.BufferGeometry, fallbackDir = new THREE.Vector3(0, 1, 0)): void {
   geo.computeVertexNormals();
   const n = geo.attributes.normal as THREE.BufferAttribute | undefined;
   if (!n) return;
+  const fb = fallbackDir.clone();
+  if (fb.lengthSq() < 1e-6) fb.set(0, 1, 0);
+  else fb.normalize();
   for (let i = 0; i < n.count; i++) {
     const x = n.getX(i);
     const y = n.getY(i);
     const z = n.getZ(i);
     const lenSq = x * x + y * y + z * z;
-    if (lenSq < 1e-6 || !Number.isFinite(lenSq)) {
-      n.setXYZ(i, fallbackDir.x, fallbackDir.y, fallbackDir.z);
+    if (lenSq < 1e-8 || !Number.isFinite(lenSq)) {
+      n.setXYZ(i, fb.x, fb.y, fb.z);
     } else {
       const inv = 1 / Math.sqrt(lenSq);
       n.setXYZ(i, x * inv, y * inv, z * inv);
@@ -657,8 +742,9 @@ function sanitizeGeometryNormals(geo: THREE.BufferGeometry, fallbackDir = new TH
 
 /**
  * Creates a fine, silky, twist-free hair strand clump ribbon along a 3D spline.
- * Uses a parallel-transport frame (zero Frenet flips), subtly grooved fiber-clump
- * cross-section, gentle root taper, and softly feathered tip taper (no flat plastic plates).
+ * Uses a parallel-transport frame (zero Frenet flips), smoothly beveled dual-groove
+ * cross-section (eliminating hard plate creases & flipped normals), gentle root taper,
+ * and gracefully feathered tip taper.
  */
 export function createHairRibbonGeometry(
   curve: THREE.Curve<THREE.Vector3>,
@@ -673,25 +759,31 @@ export function createHairRibbonGeometry(
   const frames = computeParallelTransportFrames(curve, safeSegs, options.upHint);
   const rootTaper = options.rootTaper ?? 0.78;
   const archBias = options.archBias ?? 1.0;
-  const groove = THREE.MathUtils.clamp(options.subGroove ?? 0.22, 0, 0.45);
+  const groove = THREE.MathUtils.clamp(options.subGroove ?? 0.22, 0, 0.4);
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  // Crisp arched grooved fiber-clump cross-section (6 points = smooth dual-ridge highlights, ~40% fewer tris for Android!)
+  // Smoothly rounded 11-point dual-ridge fiber bundle (gentle shoulder transitions, zero hairpin creases!)
   const profile: Array<[number, number, number]> = [
-    [-1.0, -0.14 * archBias, 0.0],
-    [-0.45, (0.86 + groove * 0.28) * archBias, 0.22],
-    [0.0, (0.64 - groove * 0.55) * archBias, 0.44],
-    [0.45, (0.86 + groove * 0.28) * archBias, 0.66],
-    [1.0, -0.14 * archBias, 0.84],
-    [-1.0, -0.14 * archBias, 1.0],
+    [-0.98, 0.02 * archBias, 0.0],
+    [-0.76, 0.58 * archBias, 0.11],
+    [-0.38, (0.88 + groove * 0.2) * archBias, 0.22],
+    [0.0, (0.76 - groove * 0.28) * archBias, 0.34],
+    [0.38, (0.88 + groove * 0.2) * archBias, 0.46],
+    [0.76, 0.58 * archBias, 0.57],
+    [0.98, 0.02 * archBias, 0.68],
+    [0.64, -0.4 * archBias, 0.77],
+    [0.0, -0.52 * archBias, 0.85],
+    [-0.64, -0.4 * archBias, 0.93],
+    [-0.98, 0.02 * archBias, 1.0],
   ];
   const cols = profile.length;
   const p = new THREE.Vector3();
   const v = new THREE.Vector3();
-  // Safe non-zero floor prevents cross-product underflow (<1e-12) & degenerate normals at feathered tips
-  const safeMin = 0.0009;
+  // Non-zero floor avoids microscopic needle slivers on feathered tips
+  const safeMinW = Math.max(0.0006, widthBase * 0.14);
+  const safeMinT = Math.max(0.00045, thicknessBase * 0.18);
 
   for (let i = 0; i <= safeSegs; i++) {
     const t = i / safeSegs;
@@ -699,17 +791,16 @@ export function createHairRibbonGeometry(
     const N = frames.normals[i];
     const B = frames.binormals[i];
 
-    // Smooth belly near mid-shaft, embedded root ease-in, graceful feathered tip taper
     const rootEase = t < 0.14 ? THREE.MathUtils.lerp(rootTaper, 1.0, Math.sin((t / 0.14) * Math.PI * 0.5)) : 1.0;
-    const tipCurve = Math.pow(t, 1.48);
-    const midSwell = 1.0 + Math.sin(t * Math.PI) * 0.14;
+    const tipCurve = Math.pow(t, 1.45);
+    const midSwell = 1.0 + Math.sin(t * Math.PI) * 0.12;
     const width = Math.max(
-      safeMin,
-      widthBase * rootEase * midSwell * THREE.MathUtils.lerp(1.0, Math.max(0.18, taperTip), tipCurve)
+      safeMinW,
+      widthBase * rootEase * midSwell * THREE.MathUtils.lerp(1.0, Math.max(0.16, taperTip), tipCurve)
     );
     const thick = Math.max(
-      safeMin * 0.9,
-      thicknessBase * rootEase * THREE.MathUtils.lerp(1.0, Math.max(0.24, taperTip * 0.95), Math.pow(t, 1.3))
+      safeMinT,
+      thicknessBase * rootEase * THREE.MathUtils.lerp(1.0, Math.max(0.22, taperTip * 0.9), Math.pow(t, 1.25))
     );
     const twist = twistTurns * Math.PI * 2 * Math.pow(t, 1.15);
     const ct = Math.cos(twist);
@@ -732,6 +823,7 @@ export function createHairRibbonGeometry(
   const vc = new THREE.Vector3();
   const e1 = new THREE.Vector3();
   const e2 = new THREE.Vector3();
+  const e3 = new THREE.Vector3();
   const cr = new THREE.Vector3();
   const pushTri = (i0: number, i1: number, i2: number) => {
     va.set(positions[i0 * 3], positions[i0 * 3 + 1], positions[i0 * 3 + 2]);
@@ -739,8 +831,13 @@ export function createHairRibbonGeometry(
     vc.set(positions[i2 * 3], positions[i2 * 3 + 1], positions[i2 * 3 + 2]);
     e1.subVectors(vb, va);
     e2.subVectors(vc, va);
+    e3.subVectors(vc, vb);
     cr.crossVectors(e1, e2);
-    if (cr.lengthSq() >= 1e-11) indices.push(i0, i1, i2);
+    const lsq = cr.lengthSq();
+    const maxE2 = Math.max(e1.lengthSq(), e2.lengthSq(), e3.lengthSq());
+    if (lsq >= 1e-16 && maxE2 > 1e-16 && Math.sqrt(lsq) / maxE2 >= 0.012) {
+      indices.push(i0, i1, i2);
+    }
   };
 
   for (let i = 0; i < safeSegs; i++) {
@@ -759,6 +856,7 @@ export function createHairRibbonGeometry(
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   sanitizeGeometryNormals(geo, options.upHint);
+  smoothCylindricalSeamNormals(geo, safeSegs + 1, cols);
   return geo;
 }
 
@@ -891,7 +989,7 @@ export function createDreadlockGeometry(
 
 /**
  * Fine multi-filament micro-coil cluster oriented along local +Y for organic afro InstancedMesh.
- * Replaces coarse smooth tubes with 3 intertwined fine coiled fibers for rich matte texture!
+ * Uses 4 organic coiled filaments with 5-sided smooth cross-sections & soft rounded tips.
  */
 export function createMicroCoilClusterGeometry(
   height: number,
@@ -901,32 +999,33 @@ export function createMicroCoilClusterGeometry(
   seed = 1
 ): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const filaments = 3;
+  const filaments = 4;
   for (let f = 0; f < filaments; f++) {
     const fPhase = (f * Math.PI * 2) / filaments + seed * 1.37;
-    const fTurns = turns * (0.86 + ((f + seed) % 3) * 0.14);
-    const fSpread = clusterRadius * (0.52 + (f % 2) * 0.28);
-    const fHeight = height * (0.78 + (f === 1 ? 0.22 : 0.08));
+    const fTurns = turns * (0.82 + ((f + seed) % 3) * 0.16);
+    const fSpread = clusterRadius * (0.42 + (f % 2) * 0.34);
+    const fHeight = height * (0.7 + (f === 1 ? 0.28 : f === 3 ? 0.16 : 0.08));
     const pts: THREE.Vector3[] = [];
-    const steps = 8;
+    const steps = 10;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
-      const ang = fPhase + t * fTurns * Math.PI * 2;
-      const r = fSpread * (0.35 + Math.sin(t * Math.PI * 0.9) * 0.65);
+      const ang = fPhase + t * fTurns * Math.PI * 2 + Math.sin(t * 7.2 + seed + f) * 0.32;
+      const puff = 0.3 + Math.sin(t * Math.PI * 0.92) * 0.72;
+      const r = fSpread * puff * (1.0 + Math.cos(t * 9.4 + f * 2.1) * 0.18);
       pts.push(
         new THREE.Vector3(
-          Math.cos(ang) * r + Math.cos(fPhase) * clusterRadius * 0.28,
+          Math.cos(ang) * r + Math.cos(fPhase) * clusterRadius * 0.24,
           t * fHeight,
-          Math.sin(ang) * r + Math.sin(fPhase) * clusterRadius * 0.28
+          Math.sin(ang) * r + Math.sin(fPhase) * clusterRadius * 0.24
         )
       );
     }
     const g = createVariableTube(
       new THREE.CatmullRomCurve3(pts),
-      9,
-      4,
-      (t) => Math.max(0.0004, fiberRadius * THREE.MathUtils.lerp(1.1, 0.58, t)),
-      false
+      11,
+      5,
+      (t) => Math.max(0.00025, fiberRadius * THREE.MathUtils.lerp(1.06, 0.52, Math.pow(t, 1.25))),
+      true
     );
     parts.push(g);
   }
@@ -1082,7 +1181,7 @@ export function createLoftGeometry(rings: LoftRing[], options: LoftOptions = {})
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
-  geometry.computeVertexNormals();
+  sanitizeGeometryNormals(geometry);
   smoothCylindricalSeamNormals(geometry, ringCount, cols);
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
@@ -1097,9 +1196,12 @@ function smoothCylindricalSeamNormals(geometry: THREE.BufferGeometry, ringCount:
   for (let r = 0; r < ringCount; r++) {
     const i0 = r * cols;
     const i1 = r * cols + (cols - 1);
+    if (i1 >= normal.count) break;
     a.fromBufferAttribute(normal, i0);
     b.fromBufferAttribute(normal, i1);
-    a.add(b).normalize();
+    a.add(b);
+    if (a.lengthSq() > 1e-8) a.normalize();
+    else a.set(0, 1, 0);
     normal.setXYZ(i0, a.x, a.y, a.z);
     normal.setXYZ(i1, a.x, a.y, a.z);
   }
@@ -1113,7 +1215,7 @@ export function createVariableTube(
   radiusAt: (t: number, theta: number) => number,
   capEnds = true
 ): THREE.BufferGeometry {
-  const frames = curve.computeFrenetFrames(tubularSegments, false);
+  const frames = computeParallelTransportFrames(curve, tubularSegments);
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
@@ -1129,7 +1231,7 @@ export function createVariableTube(
     for (let j = 0; j <= radialSegments; j++) {
       const u = j / radialSegments;
       const theta = u * Math.PI * 2;
-      const r = radiusAt(t, theta);
+      const r = Math.max(1e-4, radiusAt(t, theta));
       v.copy(p).addScaledVector(N, r * Math.cos(theta)).addScaledVector(B, r * Math.sin(theta));
       positions.push(v.x, v.y, v.z);
       uvs.push(u, t);
@@ -1147,25 +1249,32 @@ export function createVariableTube(
   }
 
   if (capEnds) {
-    const startCenter = positions.length / 3;
     const ps = curve.getPointAt(0);
-    positions.push(ps.x, ps.y, ps.z);
+    const tStart = frames.tangents[0];
+    const startR = Math.max(1e-4, radiusAt(0, 0));
+    const startCenter = positions.length / 3;
+    // Slight dome bulge avoids coplanar cap sliver & guarantees non-zero cap normal
+    const psDome = ps.clone().addScaledVector(tStart, -startR * 0.25);
+    positions.push(psDome.x, psDome.y, psDome.z);
     uvs.push(0.5, 0);
-    for (let j = 0; j < radialSegments; j++) indices.push(startCenter, j, j + 1);
+    for (let j = 0; j < radialSegments; j++) indices.push(startCenter, j + 1, j);
 
-    const endCenter = positions.length / 3;
     const pe = curve.getPointAt(1);
+    const tEnd = frames.tangents[tubularSegments];
+    const endR = Math.max(1e-4, radiusAt(1, 0));
+    const endCenter = positions.length / 3;
     const rowStart = tubularSegments * cols;
-    positions.push(pe.x, pe.y, pe.z);
+    const peDome = pe.clone().addScaledVector(tEnd, endR * 0.25);
+    positions.push(peDome.x, peDome.y, peDome.z);
     uvs.push(0.5, 1);
-    for (let j = 0; j < radialSegments; j++) indices.push(endCenter, rowStart + j + 1, rowStart + j);
+    for (let j = 0; j < radialSegments; j++) indices.push(endCenter, rowStart + j, rowStart + j + 1);
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
+  sanitizeGeometryNormals(geo);
   smoothCylindricalSeamNormals(geo, tubularSegments + 1, cols);
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
@@ -1337,39 +1446,198 @@ export function recomputeNormalsAndTangents(geometry: THREE.BufferGeometry): voi
   }
 }
 
-export function computeTopologyStats(geometry: THREE.BufferGeometry): TopologyStats {
-  const pos = geometry.attributes.position as THREE.BufferAttribute;
+function inferProbableTopologyOrigin(
+  meshName: string,
+  degCount: number,
+  zeroN: number,
+  nonUnitN: number,
+  invertedN: number
+): string {
+  if (degCount === 0 && zeroN === 0 && nonUnitN === 0 && invertedN === 0) {
+    return 'Topologie et normales conformes';
+  }
+  const n = meshName.toLowerCase();
+  if (zeroN > 0 && n.includes('tongue')) return 'Pôle de sphère écrasé / normale singulière sur la langue';
+  if (zeroN > 0) return 'Sommet coïncident ou triangle d’aire nulle lors du calcul des normales';
+  if (invertedN > 0 && (n.includes('hair') || n.includes('ribbon'))) return 'Torsion excessive ou arête vive de ruban capillaire';
+  if (invertedN > 0 && n.includes('teeth')) return 'Repli des anneaux d’incisives / cuspides après déformation sphérique';
+  if (invertedN > 0 && (n.includes('head') || n.includes('body') || n.includes('hand') || n.includes('garment') || n.includes('collar'))) {
+    return 'Divergence entre gradient SDF et normale lissée (pli serré ou paroi fine)';
+  }
+  if (degCount > 0 && (n.includes('lash') || n.includes('lip') || n.includes('brow') || n.includes('gum'))) {
+    return 'Extrémité de tube à rayon nul ou capuchon coplanaire';
+  }
+  if (degCount > 0 && (n.includes('head') || n.includes('hand') || n.includes('body'))) {
+    return 'Quad SurfaceNets pincé ou diagonale repliée après lissage Taubin';
+  }
+  if (degCount > 0 && n.includes('glasses')) return 'Prisme de monture très allongé (rapport d’aspect extrême)';
+  if (degCount > 0) return 'Triangle dégénéré (indices dupliqués, aire nulle ou aiguille extrême)';
+  return 'Normale non unitaire ou orientation incohérente';
+}
+
+/**
+ * Full scale-invariant geometry & normal diagnostic for any mesh in Moonmotor.
+ * Flags TRUE topological degeneracy (duplicate indices, NaN/Inf, near-zero area < 5e-10 m²,
+ * or extreme needle slivers sinRatio < 0.008) separately from healthy sub-millimeter anatomical detail.
+ */
+export function analyzeGeometryTopology(
+  geometry: THREE.BufferGeometry,
+  meshName = 'Mesh'
+): MeshTopologyDiagnostic {
+  const pos = geometry.attributes.position as THREE.BufferAttribute | undefined;
   const norm = geometry.attributes.normal as THREE.BufferAttribute | undefined;
   const idx = geometry.index;
-  const vertices = pos.count;
-  const triangles = idx ? Math.floor(idx.count / 3) : Math.floor(vertices / 3);
+  const vertices = pos ? pos.count : 0;
+  const triangles = pos ? (idx ? Math.floor(idx.count / 3) : Math.floor(vertices / 3)) : 0;
+
   let degenerateTriangles = 0;
-  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
-  const ab = new THREE.Vector3(), ac = new THREE.Vector3(), cross = new THREE.Vector3();
-  for (let i = 0; i < triangles; i++) {
-    const i0 = idx ? idx.getX(i * 3) : i * 3;
-    const i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1;
-    const i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
-    a.fromBufferAttribute(pos, i0);
-    b.fromBufferAttribute(pos, i1);
-    c.fromBufferAttribute(pos, i2);
-    ab.subVectors(b, a);
-    ac.subVectors(c, a);
-    cross.crossVectors(ab, ac);
-    if (cross.lengthSq() < 1e-12) degenerateTriangles++;
-  }
-  let zeroLengthNormals = 0;
-  if (norm) {
-    for (let i = 0; i < norm.count; i++) {
-      if (norm.getX(i) ** 2 + norm.getY(i) ** 2 + norm.getZ(i) ** 2 < 1e-6) zeroLengthNormals++;
+  let microTriangles = 0;
+  let invertedNormals = 0;
+  const degenerateIndices: number[] = [];
+  const degeneratePositions: Array<[number, number, number]> = [];
+  const badNormalIndices: number[] = [];
+  const badNormalPositions: Array<[number, number, number]> = [];
+
+  if (pos && triangles > 0) {
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    const c = new THREE.Vector3();
+    const ab = new THREE.Vector3();
+    const ac = new THREE.Vector3();
+    const bc = new THREE.Vector3();
+    const cross = new THREE.Vector3();
+    const vn = new THREE.Vector3();
+
+    for (let i = 0; i < triangles; i++) {
+      const i0 = idx ? idx.getX(i * 3) : i * 3;
+      const i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1;
+      const i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
+
+      a.fromBufferAttribute(pos, i0);
+      b.fromBufferAttribute(pos, i1);
+      c.fromBufferAttribute(pos, i2);
+
+      const badCoord =
+        !Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(a.z) ||
+        !Number.isFinite(b.x) || !Number.isFinite(b.y) || !Number.isFinite(b.z) ||
+        !Number.isFinite(c.x) || !Number.isFinite(c.y) || !Number.isFinite(c.z);
+
+      let isDeg = false;
+      if (i0 === i1 || i1 === i2 || i0 === i2 || badCoord) {
+        isDeg = true;
+      } else {
+        ab.subVectors(b, a);
+        ac.subVectors(c, a);
+        bc.subVectors(c, b);
+        cross.crossVectors(ab, ac);
+        const lsq = cross.lengthSq();
+        if (lsq < 1e-18) {
+          isDeg = true;
+        } else {
+          const maxE2 = Math.max(ab.lengthSq(), ac.lengthSq(), bc.lengthSq());
+          const sinRatio = Math.sqrt(lsq) / Math.max(1e-24, maxE2);
+          if (sinRatio < 0.008) isDeg = true;
+          if (lsq < 1e-12) microTriangles++;
+
+          if (norm) {
+            const fNorm = cross.clone().normalize();
+            let dotSum = 0;
+            let nCount = 0;
+            for (const vi of [i0, i1, i2]) {
+              vn.fromBufferAttribute(norm, vi);
+              if (vn.lengthSq() > 1e-8) {
+                dotSum += fNorm.dot(vn.normalize());
+                nCount++;
+              }
+            }
+            if (nCount > 0 && dotSum / nCount < -0.35) {
+              invertedNormals++;
+              if (badNormalIndices.length < 64) {
+                badNormalIndices.push(i);
+                badNormalPositions.push([
+                  Number(((a.x + b.x + c.x) / 3).toFixed(4)),
+                  Number(((a.y + b.y + c.y) / 3).toFixed(4)),
+                  Number(((a.z + b.z + c.z) / 3).toFixed(4)),
+                ]);
+              }
+            }
+          }
+        }
+      }
+
+      if (isDeg) {
+        degenerateTriangles++;
+        if (degenerateIndices.length < 64) {
+          degenerateIndices.push(i);
+          degeneratePositions.push([
+            Number(((a.x + b.x + c.x) / 3).toFixed(4)),
+            Number(((a.y + b.y + c.y) / 3).toFixed(4)),
+            Number(((a.z + b.z + c.z) / 3).toFixed(4)),
+          ]);
+        }
+      }
     }
   }
+
+  let zeroLengthNormals = 0;
+  let nonUnitNormals = 0;
+  if (norm) {
+    for (let i = 0; i < norm.count; i++) {
+      const x = norm.getX(i);
+      const y = norm.getY(i);
+      const z = norm.getZ(i);
+      const l2 = x * x + y * y + z * z;
+      if (!Number.isFinite(l2) || l2 < 1e-6) {
+        zeroLengthNormals++;
+        if (pos && badNormalIndices.length < 64 && i < pos.count) {
+          badNormalIndices.push(i);
+          badNormalPositions.push([
+            Number(pos.getX(i).toFixed(4)),
+            Number(pos.getY(i).toFixed(4)),
+            Number(pos.getZ(i).toFixed(4)),
+          ]);
+        }
+      } else if (Math.abs(Math.sqrt(l2) - 1.0) > 0.025) {
+        nonUnitNormals++;
+      }
+    }
+  }
+
   geometry.computeBoundingBox();
   return {
+    meshName,
     vertices,
     triangles,
     degenerateTriangles,
     zeroLengthNormals,
+    nonUnitNormals,
+    invertedNormals,
+    microTriangles,
     boundingBox: geometry.boundingBox ? geometry.boundingBox.clone() : new THREE.Box3(),
+    degenerateIndices,
+    degeneratePositions,
+    badNormalIndices,
+    badNormalPositions,
+    probableOrigin: inferProbableTopologyOrigin(
+      meshName,
+      degenerateTriangles,
+      zeroLengthNormals,
+      nonUnitNormals,
+      invertedNormals
+    ),
+  };
+}
+
+export function computeTopologyStats(geometry: THREE.BufferGeometry): TopologyStats {
+  const full = analyzeGeometryTopology(geometry);
+  return {
+    vertices: full.vertices,
+    triangles: full.triangles,
+    degenerateTriangles: full.degenerateTriangles,
+    zeroLengthNormals: full.zeroLengthNormals,
+    nonUnitNormals: full.nonUnitNormals,
+    invertedNormals: full.invertedNormals,
+    microTriangles: full.microTriangles,
+    boundingBox: full.boundingBox,
   };
 }

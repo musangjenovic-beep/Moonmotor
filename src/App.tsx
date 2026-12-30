@@ -27,14 +27,21 @@ import {
   type QualityProfileName,
   type SavedProject,
 } from './engine';
-import { Viewport3D, type CameraPreset, type Viewport3DHandle } from './components/Viewport3D';
+import {
+  DEFAULT_LAB_CONFIG,
+  Viewport3D,
+  type CameraPreset,
+  type LabConfig,
+  type Viewport3DHandle,
+} from './components/Viewport3D';
 import { CharacterPanel } from './components/CharacterPanel';
 import { ObjectsPanel } from './components/ObjectsPanel';
 import { RigFacePanel } from './components/RigFacePanel';
 import { AiStudioPanel } from './components/AiStudioPanel';
 import { InspectionPanel } from './components/InspectionPanel';
+import { ValidationLabPanel } from './components/ValidationLabPanel';
 
-type StudioTab = 'character' | 'objects' | 'rig' | 'ai' | 'inspection';
+type StudioTab = 'character' | 'objects' | 'rig' | 'ai' | 'inspection' | 'lab';
 
 const STORAGE_KEY_PROJECTS = 'moonbloc3d_projects_v1';
 const STORAGE_KEY_THEME = 'moonbloc3d_theme_v1';
@@ -45,6 +52,7 @@ const NAV_TABS: Array<{ id: StudioTab; label: string }> = [
   { id: 'rig', label: 'Rig & Visage' },
   { id: 'ai', label: 'Atelier IA' },
   { id: 'inspection', label: 'Inspection' },
+  { id: 'lab', label: 'Laboratoire' },
 ];
 
 const QUICK_ANIMS: AnimationName[] = ['idle', 'walk', 'run', 'wave', 'talk', 'sit'];
@@ -120,6 +128,7 @@ export default function App() {
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [wireframe, setWireframe] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
+  const [labConfig, setLabConfig] = useState<LabConfig>(DEFAULT_LAB_CONFIG);
 
   const [report, setReport] = useState<InspectionReport | null>(null);
   const [savedProjects, setSavedProjects] = useState<SavedProject[]>(() => loadSavedProjects());
@@ -293,7 +302,7 @@ export default function App() {
               onClick={() => {
                 setActiveTab(t.id);
                 setDrawerOpen(true);
-                if (t.id === 'inspection') handleInspect();
+                if (t.id === 'inspection' || t.id === 'lab') handleInspect();
               }}
               className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors sm:px-3 sm:text-xs ${
                 activeTab === t.id && drawerOpen
@@ -347,6 +356,8 @@ export default function App() {
             showSkeleton={showSkeleton}
             wireframe={wireframe}
             showGrid={showGrid}
+            labConfig={labConfig}
+            inspectionReport={report}
             onFrameTick={(t, d) => {
               setAnimTime(t);
               setAnimDuration(d);
@@ -407,6 +418,19 @@ export default function App() {
                 ))}
               </select>
             </div>
+
+            {labConfig.mode !== 'none' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLabConfig({ ...labConfig, mode: 'none' });
+                  viewportRef.current?.setCameraPreset('three_quarter');
+                }}
+                className="rounded-md border border-blue-500/40 bg-blue-600/90 px-2.5 py-1 text-[11px] font-medium text-white shadow-sm hover:bg-blue-500"
+              >
+                Quitter Labo ({labConfig.mode})
+              </button>
+            )}
           </div>
 
           {/* Subtle toast feedback */}
@@ -570,6 +594,16 @@ export default function App() {
                   onLoadProject={handleLoadProject}
                   onDeleteProject={handleDeleteProject}
                   onImportJson={handleLoadProject}
+                />
+              )}
+              {activeTab === 'lab' && (
+                <ValidationLabPanel
+                  character={character}
+                  report={report}
+                  labConfig={labConfig}
+                  onChangeLabConfig={setLabConfig}
+                  onSelectCamera={(preset) => viewportRef.current?.setCameraPreset(preset)}
+                  onRunInspect={handleInspect}
                 />
               )}
             </div>

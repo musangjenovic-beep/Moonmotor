@@ -60,13 +60,46 @@ export interface HairGroupMetadata {
   rootErrorsM: number[];
   /** Direction vectors of all placed strands/instanced coils for 6-zone coverage audit */
   coverageDirs: Array<[number, number, number]>;
+  /** Local head-bone relative 3D positions of all follicle roots for Validation Lab visualization */
+  folliclePositions: Array<[number, number, number]>;
 }
+
+export type CraniumSdfFn = (ax: number, y: number, z: number) => number;
 
 const SCALP_CY_FRAC = 0.578;
 const SCALP_CZ_FRAC = -0.048;
 const SCALP_RX_FRAC = 0.494;
 const SCALP_RY_FRAC = 0.428;
 const SCALP_RZ_FRAC = 0.498;
+
+/** Snaps any local head-space scalp point radially from skull interior center onto craniumSdf = clearanceM */
+function snapToCraniumSurface(
+  pt: THREE.Vector3,
+  headW: number,
+  headH: number,
+  headD: number,
+  craniumSdf: CraniumSdfFn,
+  clearanceM = -0.001
+): THREE.Vector3 {
+  const ox = 0;
+  const oy = headH * 0.56;
+  const oz = -headD * 0.085;
+  const dir = new THREE.Vector3(pt.x - ox, pt.y - oy, pt.z - oz);
+  const len = dir.length();
+  if (len < 1e-5) return pt.clone();
+  dir.multiplyScalar(1 / len);
+
+  let lo = Math.max(headW, headH, headD) * 0.05;
+  let hi = Math.max(headW, headH, headD) * 0.92;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) * 0.5;
+    const d = craniumSdf(Math.abs(ox + dir.x * mid), oy + dir.y * mid, oz + dir.z * mid);
+    if (d <= 0) lo = mid;
+    else hi = mid;
+  }
+  const t = (lo + hi) * 0.5 + clearanceM;
+  return new THREE.Vector3(ox + dir.x * t, oy + dir.y * t, oz + dir.z * t);
+}
 
 function makeRng(seed: number): () => number {
   let s = seed >>> 0;
@@ -200,7 +233,7 @@ export function generateFollicleField(
   headD: number,
   recede: number,
   rand: () => number,
-  opts: { allowLowerBack?: boolean; jitter?: number; rootInset?: number } = {}
+  opts: { allowLowerBack?: boolean; jitter?: number; rootInset?: number; craniumSdf?: CraniumSdfFn } = {}
 ): HairFollicle[] {
   const follicles: HairFollicle[] = [];
   const jitter = opts.jitter ?? 0.045;
@@ -236,10 +269,15 @@ export function generateFollicleField(
 
       if (!isOnScalp(nx, ny, nz, recede)) continue;
       const dir = new THREE.Vector3(nx, ny, nz).normalize();
+      let rootPos = scalpPoint(dir.x, dir.y, dir.z, headW, headH, headD, rootInset);
+      if (opts.craniumSdf && rootPos.y >= headH * 0.16) {
+        const clearance = (rootInset - 1.0) * headW * 0.48;
+        rootPos = snapToCraniumSurface(rootPos, headW, headH, headD, opts.craniumSdf, clearance);
+      }
       follicles.push({
         zone: classifyScalpZone(dir.x, dir.y, dir.z),
         dir,
-        rootPos: scalpPoint(dir.x, dir.y, dir.z, headW, headH, headD, rootInset),
+        rootPos,
         normal: scalpNormal(dir.x, dir.y, dir.z, headW, headH, headD),
       });
     }
@@ -319,7 +357,7 @@ function buildHairlineCap(
   mat: THREE.Material,
   quality: QualityConfig,
   recede = 0,
-  opts: { skullShape?: string; radiusPad?: number; frontLift?: number; backDrop?: number; centerZShift?: number } = {}
+  opts: { skullShape?: string; radiusPad?: number; frontLift?: number; backDrop?: number; centerZShift?: number; craniumSdf?: CraniumSdfFn } = {}
 ): THREE.Mesh {
   const skull = opts.skullShape ?? 'oval';
   const sx = skull === 'round' ? 1.03 : skull === 'long' ? 0.94 : skull === 'heart' ? 1.04 : 1.0;
@@ -331,6 +369,8 @@ function buildHairlineCap(
   const rz = headD * (SCALP_RZ_FRAC * sz + pad);
   const frontLift = opts.frontLift ?? 0.0;
   const backDrop = opts.backDrop ?? 0.0;
+  const meshY = headH * SCALP_CY_FRAC;
+  const meshZ = headD * (SCALP_CZ_FRAC + (opts.centerZShift ?? -0.008));
 
   const wSegs = computeAdaptiveSegments(28, 'secondary', quality, 14);
   const hSegs = computeAdaptiveSegments(20, 'secondary', quality, 10);
@@ -358,15 +398,32 @@ function buildHairlineCap(
     }
   }
   geo.setIndex(keepIndices);
+  const tmpPt = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
-    pos.setXYZ(i, pos.getX(i) * rx, pos.getY(i) * ry, pos.getZ(i) * rz);
+    const vx = pos.getX(i) * rx;
+    const vy = pos.getY(i) * ry;
+    const vz = pos.getZ(i) * rz;
+    if (opts.craniumSdf) {
+      tmpPt.set(vx, vy + meshY, vz + meshZ);
+      const snapped = snapToCraniumSurface(
+        tmpPt,
+        headW,
+        headH,
+        headD,
+        opts.craniumSdf,
+        vz > headD * 0.1 ? -0.0005 : 0.0016 + Math.max(0, pad) * headW * 0.5
+      );
+      pos.setXYZ(i, snapped.x, snapped.y - meshY, snapped.z - meshZ);
+    } else {
+      pos.setXYZ(i, vx, vy, vz);
+    }
   }
   pos.needsUpdate = true;
   geo = compactIndexedGeometry(geo);
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'HairScalpCap';
-  mesh.position.set(0, headH * SCALP_CY_FRAC, headD * (SCALP_CZ_FRAC + (opts.centerZShift ?? -0.008)));
+  mesh.position.set(0, meshY, meshZ);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
@@ -391,6 +448,7 @@ function buildSculptedCrownVolume(
     smoothIterations: number;
     recede?: number;
     frontHairlineLift?: number;
+    craniumSdf?: CraniumSdfFn;
   }
 ): THREE.BufferGeometry {
   const cy = headH * (SCALP_CY_FRAC + 0.04 + opts.centerYOffset);
@@ -410,6 +468,10 @@ function buildSculptedCrownVolume(
     const main = sdEllipsoid(x, y, z, 0, cy, cz, rx, ry, rz);
     const back = sdEllipsoid(x, y, z, 0, cy - headH * 0.12, cz - headD * 0.025, rx * 0.84, ry * 0.64, rz * 0.78);
     let d = smin(main, back, headW * 0.1);
+
+    if (opts.craniumSdf && y > headH * 0.44 && z < headD * 0.28) {
+      d = Math.min(d, opts.craniumSdf(Math.abs(x), y, z) - headW * 0.008);
+    }
 
     if (opts.tuftAmp > 0) {
       const tuft = curlTuftField(x / headW, y / headH, z / headD, opts.tuftFreq);
@@ -463,7 +525,8 @@ export function buildHairGroup(
   headH: number,
   headD: number,
   matEngine: MaterialEngine,
-  quality: QualityConfig = DEFAULT_QUALITY_CONFIG
+  quality: QualityConfig = DEFAULT_QUALITY_CONFIG,
+  craniumSdf?: CraniumSdfFn
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = 'HairGroup';
@@ -480,6 +543,7 @@ export function buildHairGroup(
       scalpRadiiFrac: [SCALP_RX_FRAC, SCALP_RY_FRAC, SCALP_RZ_FRAC],
       rootErrorsM: [],
       coverageDirs: [],
+      folliclePositions: [],
     } satisfies HairGroupMetadata;
     return group;
   }
@@ -547,16 +611,41 @@ export function buildHairGroup(
     scalpRadiiFrac: [SCALP_RX_FRAC, SCALP_RY_FRAC, SCALP_RZ_FRAC],
     rootErrorsM: [],
     coverageDirs: [],
+    folliclePositions: [],
   };
+  const resolveScalpPt = (nx: number, ny: number, nz: number, inset = 0.996): THREE.Vector3 => {
+    const raw = scalpPoint(nx, ny, nz, headW, headH, headD, inset);
+    if (craniumSdf && raw.y >= headH * 0.16) {
+      return snapToCraniumSurface(raw, headW, headH, headD, craniumSdf, (inset - 1.0) * headW * 0.48);
+    }
+    return raw;
+  };
+  const clearCranium = (pt: THREE.Vector3, minClearFrac = 0.015): THREE.Vector3 => {
+    if (!craniumSdf) return pt;
+    const minClear = headW * minClearFrac;
+    if (craniumSdf(Math.abs(pt.x), pt.y, pt.z) < minClear) {
+      return snapToCraniumSurface(pt, headW, headH, headD, craniumSdf, minClear);
+    }
+    return pt;
+  };
+
   const recordStrand = (rootPos: THREE.Vector3, dir: THREE.Vector3, zone?: ScalpZone) => {
     const z = zone ?? classifyScalpZone(dir.x, dir.y, dir.z);
     meta.zoneCounts[z]++;
     meta.strandCount++;
-    meta.rootErrorsM.push(measureScalpRootErrorM(rootPos, headW, headH, headD));
+    const errM = craniumSdf
+      ? Math.abs(craniumSdf(Math.abs(rootPos.x), rootPos.y, rootPos.z))
+      : measureScalpRootErrorM(rootPos, headW, headH, headD);
+    meta.rootErrorsM.push(errM);
     meta.coverageDirs.push([dir.x, dir.y, dir.z]);
+    meta.folliclePositions.push([
+      Number(rootPos.x.toFixed(4)),
+      Number(rootPos.y.toFixed(4)),
+      Number(rootPos.z.toFixed(4)),
+    ]);
   };
 
-  // Tight tucked scalp root base cap matched to skullShape with clean forehead edge
+  // Tight tucked scalp root base cap matched to sculpted cranium with clean forehead edge
   const capFrontLift =
     h.style === 'braids' || h.style === 'dreadlocks'
       ? 0.24
@@ -573,6 +662,7 @@ export function buildHairGroup(
       frontLift: capFrontLift,
       backDrop: h.style === 'short_straight' || h.style === 'messy' ? 0.02 : 0.0,
       centerZShift: -0.01,
+      craniumSdf,
     })
   );
 
@@ -615,7 +705,7 @@ export function buildHairGroup(
       const partX = THREE.MathUtils.clamp(partShift + side * (0.008 + tier * 0.016 + rand() * 0.014), -0.38, 0.38);
       const partY = Math.sqrt(Math.max(0.28, 1 - partX * partX - partZ * partZ * 0.72));
       const rootDir = new THREE.Vector3(partX, partY, partZ).normalize();
-      const rootPos = scalpPoint(rootDir.x, rootDir.y, rootDir.z, headW, headH, headD, 0.996);
+      const rootPos = resolveScalpPt(rootDir.x, rootDir.y, rootDir.z, 0.996);
       const outN = scalpNormal(rootDir.x, rootDir.y, rootDir.z, headW, headH, headD);
 
       const ang = THREE.MathUtils.lerp(opts.spreadStart, 0.995, u) * Math.PI * side;
@@ -633,13 +723,13 @@ export function buildHairGroup(
 
       // Build smooth 9-point continuous S-wave curve (zero polygonal zigzags!)
       const ctrlPts: THREE.Vector3[] = [];
-      const p1 = scalpPoint(
+      const p1 = resolveScalpPt(
         sx * 0.62 + partX * 0.34,
         Math.max(0.54, partY * 0.85 - Math.abs(sx) * 0.07),
         cz * 0.64 + partZ * 0.36,
-        headW, headH, headD, 1.032 + crownLift + layer
+        1.032 + crownLift + layer
       );
-      const p2 = scalpPoint(sx * 0.96, 0.16 + (tier === 0 ? 0.02 : 0), cz * 0.95, headW, headH, headD, 1.095 + layer);
+      const p2 = resolveScalpPt(sx * 0.96, 0.16 + (tier === 0 ? 0.02 : 0), cz * 0.95, 1.095 + layer);
       const pEnd = new THREE.Vector3(
         sx * headW * (opts.flareMul * vol * 0.94 + (rand() - 0.5) * 0.11),
         headH * 0.74 - drop,
@@ -702,7 +792,7 @@ export function buildHairGroup(
         const cz = Math.cos(ang);
         const dir = new THREE.Vector3(sx * rad, yLat, cz * rad).normalize();
         if (!isOnScalp(dir.x, dir.y, dir.z, recede)) continue;
-        const rootPos = scalpPoint(dir.x, dir.y, dir.z, headW, headH, headD, 0.996);
+        const rootPos = resolveScalpPt(dir.x, dir.y, dir.z, 0.996);
         const outN = scalpNormal(dir.x, dir.y, dir.z, headW, headH, headD);
         const layer = r * 0.012 + (rand() - 0.5) * 0.008;
         const drop = headH * opts.dropMul * THREE.MathUtils.lerp(1.02, 0.72, r / (backRows - 1)) * len * (0.86 + rand() * 0.24);
@@ -716,7 +806,7 @@ export function buildHairGroup(
 
         const baseCurve = new THREE.CatmullRomCurve3([
           rootPos,
-          scalpPoint(dir.x, Math.max(0.08, yLat - 0.24), dir.z, headW, headH, headD, 1.07 + layer),
+          resolveScalpPt(dir.x, Math.max(0.08, yLat - 0.24), dir.z, 1.07 + layer),
           new THREE.Vector3(
             sx * headW * (opts.flareMul * vol * 0.92 + layer),
             headH * 0.58 - drop * 0.5,
@@ -765,10 +855,10 @@ export function buildHairGroup(
       const px = THREE.MathUtils.clamp(partShift + side * (0.004 + rand() * 0.02), -0.35, 0.35);
       const py = Math.sqrt(Math.max(0.32, 1 - px * px - pz * pz * 0.7));
       const dir = new THREE.Vector3(px, py, pz).normalize();
-      const p0 = scalpPoint(dir.x, dir.y, dir.z, headW, headH, headD, 0.996);
+      const p0 = resolveScalpPt(dir.x, dir.y, dir.z, 0.996);
       const outN = scalpNormal(dir.x, dir.y, dir.z, headW, headH, headD);
-      const p1 = scalpPoint(dir.x + side * 0.3, Math.max(0.45, dir.y * 0.94), dir.z - 0.03, headW, headH, headD, 1.032);
-      const p2 = scalpPoint(dir.x + side * 0.64, Math.max(0.18, dir.y * 0.66), dir.z - 0.09, headW, headH, headD, 1.062);
+      const p1 = resolveScalpPt(dir.x + side * 0.3, Math.max(0.45, dir.y * 0.94), dir.z - 0.03, 1.032);
+      const p2 = resolveScalpPt(dir.x + side * 0.64, Math.max(0.18, dir.y * 0.66), dir.z - 0.09, 1.062);
       const wisp = createHairRibbonGeometry(
         new THREE.CatmullRomCurve3([p0, p1, p2]),
         Math.max(6, Math.round(opts.segs * 0.55)),
@@ -783,22 +873,65 @@ export function buildHairGroup(
       recordStrand(p0, dir, 'crown');
     }
 
+    // Soft temple/side-ear framing wisps for seamless profile & 3/4 silhouette
+    const templeCount = Math.max(18, Math.round(30 * dens * tuftScale));
+    for (let i = 0; i < templeCount; i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      const u = Math.floor(i / 2) / Math.max(1, Math.floor(templeCount / 2) - 1);
+      const nz = THREE.MathUtils.lerp(0.28, -0.14, u);
+      const dir = new THREE.Vector3(side * 0.78, THREE.MathUtils.lerp(0.32, 0.46, u), nz).normalize();
+      if (!isOnScalp(dir.x, dir.y, dir.z, recede)) continue;
+      const p0 = resolveScalpPt(dir.x, dir.y, dir.z, 0.996);
+      const outN = scalpNormal(dir.x, dir.y, dir.z, headW, headH, headD);
+      const drop = headH * opts.dropMul * (0.48 + u * 0.25) * len * (0.8 + rand() * 0.24);
+      const waveAmp = headW * opts.waveAmpFrac * 0.45;
+      const wOff = Math.sin(u * Math.PI * 2 + rand()) * waveAmp;
+      const p1 = resolveScalpPt(dir.x * 1.05, Math.max(0.02, dir.y - 0.26), dir.z - 0.05, 1.06);
+      const p2 = new THREE.Vector3(
+        side * headW * (0.52 + vol * 0.08 + rand() * 0.03) + wOff * 0.5,
+        headH * 0.64 - drop * 0.52,
+        headD * (SCALP_CZ_FRAC + nz * 0.46) - headD * 0.04 + wOff * 0.35
+      );
+      const p3 = new THREE.Vector3(
+        side * headW * (0.5 + vol * 0.09 + (rand() - 0.5) * 0.04) - wOff * 0.6,
+        headH * 0.66 - drop,
+        headD * (SCALP_CZ_FRAC + nz * 0.44) - headD * 0.06 - wOff * 0.3
+      );
+      const tw = createHairRibbonGeometry(
+        new THREE.CatmullRomCurve3([p0, p1, p2, p3]),
+        Math.max(8, Math.round(opts.segs * 0.72)),
+        headW * opts.widthFrac * (0.72 + rand() * 0.34),
+        headW * opts.thickFrac * 0.78,
+        (rand() - 0.5) * opts.twistMax * 0.6,
+        0.06,
+        { upHint: outN, rootTaper: 0.72, subGroove: 0.24 }
+      );
+      paintStrandVertexColors(tw, 0.84 + rand() * 0.3, 0.26 + rand() * 0.54, 0.56, 1.2);
+      lockGeos.push(tw);
+      recordStrand(p0, dir, 'temples');
+    }
+
     // Fine tapered forehead bangs OR subtle face-framing front baby-hair wisps
     if (opts.withFringe || opts.softFrontWisps) {
-      const fCount = Math.max(opts.withFringe ? 52 : 18, Math.round((opts.withFringe ? 94 : 28) * dens * tuftScale));
-      const fSegs = computeAdaptiveSegments(10, 'hair', quality, 6, hairComplexity);
+      const fCount = Math.max(opts.withFringe ? 60 : 20, Math.round((opts.withFringe ? 108 : 32) * dens * tuftScale));
+      const fSegs = computeAdaptiveSegments(12, 'hair', quality, 7, hairComplexity);
       for (let i = 0; i < fCount; i++) {
         const u = (i / Math.max(1, fCount - 1)) * 2 - 1;
         // Soft face-framing wisps sweep outward toward temples (keep center brow open!)
         if (!opts.withFringe && Math.abs(u) < 0.28) continue;
+        const tier = i % 3;
         const xSpread = u * headW * (opts.withFringe ? 0.42 : 0.38);
         const dir = new THREE.Vector3(u * 0.58, 0.74, 0.46 + (1 - Math.abs(u)) * 0.18).normalize();
-        const p0 = scalpPoint(dir.x, dir.y, dir.z, headW, headH, headD, 0.996);
+        const p0 = resolveScalpPt(dir.x, dir.y, dir.z, 0.996);
         const outN = scalpNormal(dir.x, dir.y, dir.z, headW, headH, headD);
         const sideLift = Math.abs(u) * headH * 0.05;
-        const layer = (i % 3) * headD * 0.011;
-        const sway = (rand() - 0.5) * headW * 0.02 + u * headW * (opts.withFringe ? 0.024 : 0.07);
-        const p1 = new THREE.Vector3(xSpread * 0.88 + sway * 0.25, headH * 0.795, headD * (opts.withFringe ? 0.39 + layer : 0.375 + layer));
+        const layer = tier * headD * 0.011;
+        const fringeDropDelta = opts.withFringe ? (tier - 1) * 0.022 : 0;
+        const sway = (rand() - 0.5) * headW * 0.022 + u * headW * (opts.withFringe ? 0.026 : 0.072);
+        const p1 = clearCranium(
+          new THREE.Vector3(xSpread * 0.88 + sway * 0.25, headH * 0.795, headD * (opts.withFringe ? 0.39 + layer : 0.375 + layer)),
+          0.022
+        );
         const p2 = new THREE.Vector3(
           xSpread * 0.97 + sway * 0.55,
           headH * (opts.withFringe ? 0.625 + sideLift * 0.32 : 0.67 + sideLift * 0.5),
@@ -806,17 +939,17 @@ export function buildHairGroup(
         );
         const p3 = new THREE.Vector3(
           xSpread + sway,
-          headH * (opts.withFringe ? 0.555 + sideLift * 0.85 - rand() * 0.03 : 0.53 + sideLift * 0.4 - rand() * 0.05),
+          headH * (opts.withFringe ? 0.558 + fringeDropDelta + sideLift * 0.85 - rand() * 0.028 : 0.53 + sideLift * 0.4 - rand() * 0.05),
           headD * (opts.withFringe ? 0.452 + layer * 0.8 : 0.425 + layer * 0.8)
         );
         const fg = createHairRibbonGeometry(
           new THREE.CatmullRomCurve3([p0, p1, p2, p3]),
           fSegs,
-          headW * opts.widthFrac * (opts.withFringe ? 0.98 + rand() * 0.35 : 0.72 + rand() * 0.35),
-          headW * opts.thickFrac * (opts.withFringe ? 0.95 : 0.82),
+          headW * opts.widthFrac * (opts.withFringe ? 0.86 + rand() * 0.34 : 0.68 + rand() * 0.32),
+          headW * opts.thickFrac * (opts.withFringe ? 0.86 : 0.78),
           (rand() - 0.5) * 0.12,
-          0.12,
-          { upHint: outN, rootTaper: 0.76, subGroove: 0.22 }
+          0.07,
+          { upHint: outN, rootTaper: 0.72, subGroove: 0.24 }
         );
         paintStrandVertexColors(fg, 0.88 + rand() * 0.28, 0.35 + rand() * 0.55, 0.6, 1.24);
         lockGeos.push(fg);
@@ -850,6 +983,7 @@ export function buildHairGroup(
       smoothIterations: 1,
       recede,
       frontHairlineLift: 0.085,
+      craniumSdf,
     });
     const crownMesh = new THREE.Mesh(crownGeo, rootMat);
     crownMesh.name = 'HairAfroCrownVolume';
@@ -858,14 +992,15 @@ export function buildHairGroup(
     group.add(crownMesh);
 
     // Organized stratified follicle field covering 100% of crown, forehead rim, temples, back & nape
-    const targetFollicles = Math.max(190, Math.round(470 * dens * tuftScale));
+    const targetFollicles = Math.max(220, Math.round(525 * dens * tuftScale));
     const follicles = generateFollicleField(targetFollicles, headW, headH, headD, recede, rand, {
       allowLowerBack: true,
-      jitter: 0.065,
+      jitter: 0.068,
       rootInset: 0.996,
+      craniumSdf,
     });
     // Add dense forehead & occipital hairline ring so ZERO smooth under-volume band peeks out!
-    const rimCount = Math.max(44, Math.round(80 * dens * tuftScale));
+    const rimCount = Math.max(52, Math.round(92 * dens * tuftScale));
     for (let r = 0; r < rimCount; r++) {
       const ang = (r / rimCount) * Math.PI * 2;
       const nx = Math.sin(ang);
@@ -876,17 +1011,17 @@ export function buildHairGroup(
       follicles.push({
         zone: isFront ? 'forehead' : 'nape',
         dir,
-        rootPos: scalpPoint(dir.x, dir.y, dir.z, headW, headH, headD, 0.996),
+        rootPos: resolveScalpPt(dir.x, dir.y, dir.z, 0.996),
         normal: scalpNormal(dir.x, dir.y, dir.z, headW, headH, headD),
       });
     }
     meta.follicleCount = follicles.length;
 
-    // 3 fine multi-filament micro-coil cluster archetypes (each cluster = 3 intertwined coiled fibers!)
-    const baseFiberR = headW * 0.0115 * Math.max(0.76, Math.min(1.22, curlScale * 0.95));
-    const coilGeoA = createMicroCoilClusterGeometry(headH * 0.125 * (0.85 + vol * 0.28), headW * 0.044, baseFiberR, 2.0, 1);
-    const coilGeoB = createMicroCoilClusterGeometry(headH * 0.1 * (0.82 + vol * 0.24), headW * 0.052, baseFiberR * 1.12, 1.75, 2);
-    const coilGeoC = createMicroCoilClusterGeometry(headH * 0.148 * (0.88 + vol * 0.26), headW * 0.036, baseFiberR * 0.85, 2.4, 3);
+    // 3 fine multi-filament micro-coil cluster archetypes (each cluster = 4 intertwined soft coiled filaments!)
+    const baseFiberR = headW * 0.0092 * Math.max(0.74, Math.min(1.18, curlScale * 0.92));
+    const coilGeoA = createMicroCoilClusterGeometry(headH * 0.128 * (0.85 + vol * 0.28), headW * 0.038, baseFiberR, 2.15, 1);
+    const coilGeoB = createMicroCoilClusterGeometry(headH * 0.104 * (0.82 + vol * 0.24), headW * 0.044, baseFiberR * 1.08, 1.85, 2);
+    const coilGeoC = createMicroCoilClusterGeometry(headH * 0.152 * (0.88 + vol * 0.26), headW * 0.032, baseFiberR * 0.82, 2.5, 3);
     paintStrandVertexColors(coilGeoA, 1.0, 0.28, 0.64, 1.2);
     paintStrandVertexColors(coilGeoB, 0.88, 0.16, 0.58, 1.12);
     paintStrandVertexColors(coilGeoC, 1.08, 0.42, 0.66, 1.28);
@@ -978,6 +1113,7 @@ export function buildHairGroup(
       smoothIterations: 2,
       recede,
       frontHairlineLift: 0.06,
+      craniumSdf,
     });
     const crownMesh = new THREE.Mesh(crownGeo, rootMat);
     crownMesh.name = 'HairCurlyCrownBase';
@@ -986,13 +1122,13 @@ export function buildHairGroup(
     group.add(crownMesh);
 
     const follicles = generateFollicleField(
-      Math.max(165, Math.round(375 * dens * tuftScale)),
+      Math.max(185, Math.round(415 * dens * tuftScale)),
       headW, headH, headD, recede, rand,
-      { allowLowerBack: true, jitter: 0.055, rootInset: 0.996 }
+      { allowLowerBack: true, jitter: 0.055, rootInset: 0.996, craniumSdf }
     );
     meta.follicleCount = follicles.length;
 
-    const curlySegs = computeAdaptiveSegments(14, 'hair', quality, 8, hairComplexity);
+    const curlySegs = computeAdaptiveSegments(18, 'hair', quality, 10, hairComplexity);
     const lockGeos: THREE.BufferGeometry[] = [];
     for (let i = 0; i < follicles.length; i++) {
       const f = follicles[i];
@@ -1000,21 +1136,21 @@ export function buildHairGroup(
       const isFront = n.z > 0.35;
       const isCrown = n.y > 0.45;
       const handedness = i % 2 === 0 ? 1 : -1;
-      const lockLen = headH * (isFront ? 0.28 : isCrown ? 0.44 : 0.5) * len * (0.78 + rand() * 0.42);
-      const turns = (1.5 + rand() * 1.25) / Math.max(0.7, Math.min(1.4, curlScale));
-      const coilRadius = headW * (0.026 + rand() * 0.022) * curlScale;
+      const lockLen = headH * (isFront ? 0.29 : isCrown ? 0.44 : 0.5) * len * (0.8 + rand() * 0.4);
+      const turns = Math.min(1.85, (1.25 + rand() * 0.95) / Math.max(0.7, Math.min(1.4, curlScale)));
+      const ribbonHalfW = headW * (0.02 + rand() * 0.009) * Math.max(0.82, Math.min(1.14, curlScale * 0.9));
+      const coilRadius = Math.max(ribbonHalfW * 1.9, headW * (0.026 + rand() * 0.02) * curlScale);
       const phase = rand() * Math.PI * 2;
       const sideAxis = new THREE.Vector3(-n.z, 0, n.x).normalize();
       if (sideAxis.lengthSq() < 0.01) sideAxis.set(1, 0, 0);
       const outAxis = new THREE.Vector3(n.x, 0, n.z).normalize();
 
       const pts: THREE.Vector3[] = [];
-      for (let k = 0; k <= 10; k++) {
-        const t = k / 10;
+      for (let k = 0; k <= 16; k++) {
+        const t = k / 16;
         const drop = t * lockLen;
-        // Generous outward arch so plump curls blossom proud around the crown and lower curtain
-        const archOut = headW * (0.058 * Math.sin(t * Math.PI * 0.85) * vol + 0.026 * Math.min(1, t * 3.5));
-        const helixEnv = Math.pow(Math.min(1, t * 2.3), 1.2) * THREE.MathUtils.lerp(1.0, 0.68, t);
+        const archOut = headW * (0.056 * Math.sin(t * Math.PI * 0.85) * vol + 0.024 * Math.min(1, t * 3.5));
+        const helixEnv = Math.pow(Math.min(1, t * 2.1), 1.35) * THREE.MathUtils.lerp(1.0, 0.72, t);
         const ang = phase + handedness * t * turns * Math.PI * 2;
         const outBob = (0.48 + Math.cos(ang) * 0.52) * coilRadius * helixEnv;
         const yLift = isCrown ? headH * 0.068 * Math.sin(Math.min(1, t * 1.8) * Math.PI) * vol : headH * 0.024 * (1 - t);
@@ -1029,11 +1165,11 @@ export function buildHairGroup(
       const g = createHairRibbonGeometry(
         new THREE.CatmullRomCurve3(pts),
         curlySegs,
-        headW * (0.032 + rand() * 0.015) * Math.max(0.84, Math.min(1.22, curlScale * 0.92)),
-        headW * 0.0115,
-        handedness * (0.24 + rand() * 0.28),
-        0.24,
-        { upHint: f.normal, rootTaper: 0.82, subGroove: 0.28 }
+        ribbonHalfW,
+        headW * 0.0085,
+        handedness * (0.16 + rand() * 0.2),
+        0.14,
+        { upHint: f.normal, rootTaper: 0.72, subGroove: 0.24 }
       );
       paintStrandVertexColors(g, 0.84 + rand() * 0.34, 0.26 + rand() * 0.62, 0.58, 1.22);
       lockGeos.push(g);
@@ -1060,21 +1196,22 @@ export function buildHairGroup(
       quality,
       smoothIterations: 2,
       recede,
+      craniumSdf,
     });
     const crownMesh = new THREE.Mesh(crownGeo, rootMat);
     crownMesh.name = 'HairWavyCrownBase';
     crownMesh.castShadow = true;
     group.add(crownMesh);
 
-    const count = Math.max(120, Math.round(280 * dens * tuftScale));
-    const segs = computeAdaptiveSegments(18, 'hair', quality, 10, hairComplexity);
+    const count = Math.max(135, Math.round(310 * dens * tuftScale));
+    const segs = computeAdaptiveSegments(20, 'hair', quality, 12, hairComplexity);
     buildFlowingHair({
       name: 'HairWavyLayeredStrands',
       count,
       segs,
-      widthFrac: 0.0195,
-      thickFrac: 0.0072,
-      waveAmpFrac: 0.056 * curlScale,
+      widthFrac: 0.016,
+      thickFrac: 0.0062,
+      waveAmpFrac: 0.054 * curlScale,
       waveFreq: 2.35,
       waveCoherence: 0.85,
       dropMul: 1.18,
@@ -1083,8 +1220,8 @@ export function buildHairGroup(
       withFringe: false,
       softFrontWisps: true,
       partOffset: 0.03,
-      twistMax: 0.18,
-      taperTip: 0.1,
+      twistMax: 0.16,
+      taperTip: 0.06,
     });
   } else if (h.style === 'bangs') {
     const crownGeo = buildSculptedCrownVolume(headW, headH, headD, {
@@ -1100,20 +1237,21 @@ export function buildHairGroup(
       quality,
       smoothIterations: 2,
       recede: 0,
+      craniumSdf,
     });
     const crownMesh = new THREE.Mesh(crownGeo, rootMat);
     crownMesh.name = 'HairBangsCrownBase';
     crownMesh.castShadow = true;
     group.add(crownMesh);
 
-    const count = Math.max(115, Math.round(260 * dens * tuftScale));
-    const segs = computeAdaptiveSegments(16, 'hair', quality, 9, hairComplexity);
+    const count = Math.max(125, Math.round(285 * dens * tuftScale));
+    const segs = computeAdaptiveSegments(18, 'hair', quality, 10, hairComplexity);
     buildFlowingHair({
       name: 'HairBangsLayeredStrands',
       count,
       segs,
-      widthFrac: 0.0175,
-      thickFrac: 0.0064,
+      widthFrac: 0.015,
+      thickFrac: 0.0058,
       waveAmpFrac: 0.015,
       waveFreq: 1.1,
       dropMul: 1.12,
@@ -1122,8 +1260,8 @@ export function buildHairGroup(
       withFringe: true,
       softFrontWisps: false,
       partOffset: 0.0,
-      twistMax: 0.12,
-      taperTip: 0.06,
+      twistMax: 0.11,
+      taperTip: 0.05,
     });
   } else if (h.style === 'long_straight') {
     const crownGeo = buildSculptedCrownVolume(headW, headH, headD, {
@@ -1139,20 +1277,21 @@ export function buildHairGroup(
       quality,
       smoothIterations: 2,
       recede: recede * 0.5,
+      craniumSdf,
     });
     const crownMesh = new THREE.Mesh(crownGeo, rootMat);
     crownMesh.name = 'HairLongCrownBase';
     crownMesh.castShadow = true;
     group.add(crownMesh);
 
-    const count = Math.max(130, Math.round(300 * dens * tuftScale));
-    const segs = computeAdaptiveSegments(16, 'hair', quality, 9, hairComplexity);
+    const count = Math.max(145, Math.round(330 * dens * tuftScale));
+    const segs = computeAdaptiveSegments(18, 'hair', quality, 11, hairComplexity);
     buildFlowingHair({
       name: 'HairLongLayeredRibbons',
       count,
       segs,
-      widthFrac: 0.018,
-      thickFrac: 0.0062,
+      widthFrac: 0.0155,
+      thickFrac: 0.0056,
       waveAmpFrac: 0.008,
       waveFreq: 0.8,
       dropMul: 1.32,
@@ -1161,8 +1300,8 @@ export function buildHairGroup(
       withFringe: false,
       softFrontWisps: true,
       partOffset: 0.02,
-      twistMax: 0.1,
-      taperTip: 0.06,
+      twistMax: 0.09,
+      taperTip: 0.05,
     });
   } else if (h.style === 'messy' || h.style === 'short_straight') {
     const isMessy = h.style === 'messy';
@@ -1180,6 +1319,7 @@ export function buildHairGroup(
       smoothIterations: 2,
       recede,
       frontHairlineLift: 0.09,
+      craniumSdf,
     });
     const crownMesh = new THREE.Mesh(crownGeo, rootMat);
     crownMesh.name = isMessy ? 'HairMessyCrownBase' : 'HairShortCrownBase';
@@ -1188,15 +1328,16 @@ export function buildHairGroup(
 
     // Unified continuous follicle field from rear crown whorl all the way down to nape (ZERO horizontal seam!)
     const follicles = generateFollicleField(
-      Math.max(250, Math.round((isMessy ? 560 : 540) * dens * tuftScale)),
+      Math.max(280, Math.round((isMessy ? 610 : 590) * dens * tuftScale)),
       headW, headH, headD, recede, rand,
-      { allowLowerBack: true, jitter: isMessy ? 0.07 : 0.04, rootInset: 0.996 }
+      { allowLowerBack: true, jitter: isMessy ? 0.072 : 0.044, rootInset: 0.996, craniumSdf }
     );
     meta.follicleCount = follicles.length;
 
-    const shortSegs = computeAdaptiveSegments(9, 'hair', quality, 5, hairComplexity);
+    const shortSegs = computeAdaptiveSegments(11, 'hair', quality, 7, hairComplexity);
     const lockGeos: THREE.BufferGeometry[] = [];
     const whorlCenter = new THREE.Vector3(0.05, 0.86, -0.28).normalize();
+    const scalpOrigin = new THREE.Vector3(0, headH * SCALP_CY_FRAC, headD * SCALP_CZ_FRAC);
 
     for (let i = 0; i < follicles.length; i++) {
       const f = follicles[i];
@@ -1216,7 +1357,7 @@ export function buildHairGroup(
       const growthBase = downDir.lerp(crownDir, crownBlend);
 
       const jitterDir = isMessy
-        ? new THREE.Vector3((rand() - 0.5) * 0.44, (rand() - 0.22) * 0.22, (rand() - 0.5) * 0.38)
+        ? new THREE.Vector3((rand() - 0.5) * 0.42, (rand() - 0.22) * 0.2, (rand() - 0.5) * 0.36)
         : new THREE.Vector3((rand() - 0.5) * 0.14, 0, (rand() - 0.5) * 0.12);
       const desired = growthBase.add(jitterDir).normalize();
       const tangent = desired.clone().addScaledVector(n, -desired.dot(n)).normalize();
@@ -1224,24 +1365,28 @@ export function buildHairGroup(
 
       const length =
         headH *
-        (isCrown ? (isMessy ? 0.25 : 0.21) : isNape ? 0.175 : 0.24) *
+        (isCrown ? (isMessy ? 0.25 : 0.215) : isNape ? 0.18 : 0.24) *
         Math.min(1.22, len) *
         (0.84 + rand() * 0.38);
-      // Shingled close-hugging clearance so strands tile seamlessly over skull without spiky gaps
-      const lift = headW * (isMessy ? 0.036 + rand() * 0.018 : 0.025 + rand() * 0.009) * vol * (isNape ? 0.9 : 1.0);
-      const p1 = f.rootPos.clone().addScaledVector(f.normal, lift * 1.12).addScaledVector(tangent, length * 0.45);
-      const n2 = p1.clone().sub(new THREE.Vector3(0, headH * SCALP_CY_FRAC, headD * SCALP_CZ_FRAC)).normalize();
+      // 4-point contour-hugging curve so short locks bend organically around the skull without boxy planes
+      const lift = headW * (isMessy ? 0.032 + rand() * 0.016 : 0.022 + rand() * 0.008) * vol * (isNape ? 0.9 : 1.0);
+      const p1 = f.rootPos.clone().addScaledVector(f.normal, lift * 0.85).addScaledVector(tangent, length * 0.32);
+      const n2 = p1.clone().sub(scalpOrigin).normalize();
       const tangent2 = tangent.clone().addScaledVector(n2, -tangent.dot(n2)).normalize();
-      const p2 = p1.clone().addScaledVector(n2, isMessy ? lift * 0.34 : lift * 0.26).addScaledVector(tangent2, length * 0.55);
+      const p2 = p1.clone().addScaledVector(n2, lift * 0.28).addScaledVector(tangent2, length * 0.35);
+      const n3 = p2.clone().sub(scalpOrigin).normalize();
+      const tangent3 = tangent2.clone().addScaledVector(n3, -tangent2.dot(n3)).normalize();
+      const p3 = p2.clone().addScaledVector(n3, isMessy ? lift * 0.12 : -lift * 0.04).addScaledVector(tangent3, length * 0.33);
 
+      const widthMul = i % 4 === 3 ? 0.64 : 0.78 + rand() * 0.44;
       const g = createHairRibbonGeometry(
-        new THREE.CatmullRomCurve3([f.rootPos, p1, p2]),
+        new THREE.CatmullRomCurve3([f.rootPos, p1, p2, p3]),
         shortSegs,
-        headW * (isMessy ? 0.031 : 0.034) * (0.85 + rand() * 0.42),
-        headW * 0.0108,
-        (rand() - 0.5) * (isMessy ? 0.18 : 0.09),
-        isMessy ? 0.22 : 0.24,
-        { upHint: f.normal, rootTaper: 0.88, subGroove: 0.24 }
+        headW * (isMessy ? 0.022 : 0.024) * widthMul,
+        headW * 0.0085,
+        (rand() - 0.5) * (isMessy ? 0.16 : 0.08),
+        0.07,
+        { upHint: f.normal, rootTaper: 0.8, subGroove: 0.26 }
       );
       paintStrandVertexColors(g, 0.82 + rand() * 0.34, 0.24 + rand() * 0.58, 0.54, isMessy ? 1.24 : 1.18);
       lockGeos.push(g);
@@ -1249,15 +1394,18 @@ export function buildHairGroup(
     }
 
     // Fine textured forehead fringe wisps blended seamlessly into the front hairline
-    const frontCount = Math.max(22, Math.round((isMessy ? 48 : 34) * dens * tuftScale));
+    const frontCount = Math.max(26, Math.round((isMessy ? 56 : 42) * dens * tuftScale));
     for (let i = 0; i < frontCount; i++) {
       const u = (i / Math.max(1, frontCount - 1)) * 2 - 1;
       const dir = new THREE.Vector3(u * 0.56, 0.74, 0.48 + (1 - Math.abs(u)) * 0.16).normalize();
-      const p0 = scalpPoint(dir.x, dir.y, dir.z, headW, headH, headD, 0.996);
+      const p0 = resolveScalpPt(dir.x, dir.y, dir.z, 0.996);
       const outN = scalpNormal(dir.x, dir.y, dir.z, headW, headH, headD);
       const fx = u * headW * 0.36;
       const sideSweep = (isMessy ? 0.04 : 0.06) * headW;
-      const p1 = new THREE.Vector3(fx * 0.88 + sideSweep * 0.4, headH * (0.81 + recede * 0.03), headD * 0.34);
+      const p1 = clearCranium(
+        new THREE.Vector3(fx * 0.88 + sideSweep * 0.4, headH * (0.81 + recede * 0.03), headD * 0.34),
+        0.02
+      );
       const p2 = new THREE.Vector3(
         fx + sideSweep + (rand() - 0.5) * headW * 0.03,
         headH * (isMessy ? 0.675 : 0.715) + Math.abs(u) * headH * 0.025,
@@ -1266,11 +1414,11 @@ export function buildHairGroup(
       const fg = createHairRibbonGeometry(
         new THREE.CatmullRomCurve3([p0, p1, p2]),
         shortSegs,
-        headW * (0.015 + rand() * 0.008),
-        headW * 0.006,
+        headW * (0.0135 + rand() * 0.007),
+        headW * 0.0054,
         (rand() - 0.5) * 0.14,
-        0.06,
-        { upHint: outN, rootTaper: 0.72, subGroove: 0.22 }
+        0.05,
+        { upHint: outN, rootTaper: 0.72, subGroove: 0.24 }
       );
       paintStrandVertexColors(fg, 0.86 + rand() * 0.3, 0.34 + rand() * 0.54, 0.6, 1.24);
       lockGeos.push(fg);
@@ -1300,6 +1448,7 @@ export function buildHairGroup(
       smoothIterations: 2,
       recede,
       frontHairlineLift: 0.095,
+      craniumSdf,
     });
     const crownMesh = new THREE.Mesh(crownGeo, rootMat);
     crownMesh.name = isBraid ? 'HairBraidsCrownBase' : 'HairDreadsCrownBase';
@@ -1321,7 +1470,7 @@ export function buildHairGroup(
       const partX = side * (0.048 + (i % 4) * 0.034);
       const partY = Math.sqrt(Math.max(0.28, 1 - partX * partX - partZ * partZ * 0.76));
       const rootDir = new THREE.Vector3(partX, partY, partZ).normalize();
-      const rootPos = scalpPoint(rootDir.x, rootDir.y, rootDir.z, headW, headH, headD, 0.996);
+      const rootPos = resolveScalpPt(rootDir.x, rootDir.y, rootDir.z, 0.996);
       const outN = scalpNormal(rootDir.x, rootDir.y, rootDir.z, headW, headH, headD);
 
       // Keep front braids framing the cheeks/temples without crossing over the eyes
@@ -1332,13 +1481,13 @@ export function buildHairGroup(
       const rBase = headW * (isBraid ? 0.026 : 0.032 * (0.78 + rand() * 0.44)) * curlScale;
 
       // Smooth rounded dome midpoint prevents pointy ridge at crown center
-      const p0a = scalpPoint(
+      const p0a = resolveScalpPt(
         sx * 0.36 + partX * 0.45,
         Math.max(0.76, partY * 0.94),
         cz * 0.36 + partZ * 0.55,
-        headW, headH, headD, 1.022
+        1.022
       );
-      const p1 = scalpPoint(sx * 0.84, 0.54, cz * 0.86, headW, headH, headD, 1.05);
+      const p1 = resolveScalpPt(sx * 0.84, 0.54, cz * 0.86, 1.05);
       const p2 = new THREE.Vector3(
         sx * headW * 0.565 * vol + (isBraid ? 0 : (rand() - 0.5) * headW * 0.024),
         headH * 0.22,

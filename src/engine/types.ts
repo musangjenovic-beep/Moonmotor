@@ -100,8 +100,10 @@ export interface HeadParams {
   chinLength: number;  // 0.75 .. 1.25
   cheekboneFullness: number; // 0.0 .. 1.0
   foreheadHeight: number;    // 0.8 .. 1.2
+  foreheadSlope?: number;    // -0.5 .. 0.8 (vertical/bossing negative to sloped positive)
   earSize: number;     // 0.7 .. 1.4
   earAngle: number;    // 0.0 .. 1.0
+  earPosition?: number; // -1.0 .. 1.0 (vertical ear position adjustment)
 }
 
 export interface EyeParams {
@@ -276,9 +278,118 @@ export interface LipSyncSequence {
 
 export interface InspectionIssue {
   severity: 'ok' | 'warning' | 'error';
-  area: 'geometry' | 'proportions' | 'normals' | 'skeleton' | 'skinning' | 'facial' | 'materials' | 'performance';
+  area: 'geometry' | 'proportions' | 'normals' | 'skeleton' | 'skinning' | 'facial' | 'hair' | 'materials' | 'performance';
   message: string;
   metric?: string;
+}
+
+export interface MeshTopologySummary {
+  meshName: string;
+  vertices: number;
+  triangles: number;
+  degenerateTriangles: number;
+  zeroLengthNormals: number;
+  nonUnitNormals: number;
+  invertedNormals: number;
+  microTriangles: number;
+  degenerateIndices: number[];
+  degeneratePositions: Array<[number, number, number]>;
+  badNormalIndices: number[];
+  badNormalPositions: Array<[number, number, number]>;
+  probableOrigin: string;
+}
+
+export interface VisemeFunctionalResult {
+  viseme: VisemeKey;
+  morphIndex: number;
+  present: boolean;
+  movedVertices: number;
+  maxDisplacementMm: number;
+  meanDisplacementMm: number;
+  jawAngleDeg: number;
+  lipOpeningMm: number;
+  mouthShapeDeltaMm: number;
+  teethLipClearanceOk: boolean;
+  tongueTeethClearanceOk: boolean;
+  passed: boolean;
+}
+
+export interface MeshSkinningDiagnostic {
+  meshName: string;
+  bindingType: 'deformable' | 'bone_parented' | 'hair';
+  isSkinnedMesh: boolean;
+  hasSkinAttributes: boolean;
+  vertexCount: number;
+  unweightedVertices: number;
+  unnormalizedVertices: number;
+  invalidBoneIndexCount: number;
+  validPct: number;
+  parentBoneName?: string;
+  passed: boolean;
+}
+
+export interface SkinningAuditReport {
+  totalDeformableMeshes: number;
+  boundDeformableMeshes: number;
+  unboundDeformableMeshes: string[];
+  totalDeformableVertices: number;
+  unweightedVertices: number;
+  unnormalizedVertices: number;
+  invalidBoneIndexCount: number;
+  coveragePct: number;
+  passed: boolean;
+  meshes: MeshSkinningDiagnostic[];
+}
+
+export interface NormalsAuditReport {
+  missingNormalMeshes: string[];
+  zeroLengthNormals: number;
+  nonUnitNormals: number;
+  invertedNormals: number;
+  passed: boolean;
+}
+
+export interface HairDiagnosticReport {
+  style: string;
+  meshCount: number;
+  redundantEmptyMeshes: number;
+  follicleCount: number;
+  strandCount: number;
+  instancedCoilCount: number;
+  totalTriangles: number;
+  totalVertices: number;
+  degenerateTriangles: number;
+  zeroLengthNormals: number;
+  invertedNormals: number;
+  missingVertexColors: number;
+  meanRootErrorMm: number;
+  maxRootErrorMm: number;
+  surfaceCoveragePct: number;
+  exposedGapCount: number;
+  clumpingIndex: number;
+  coverageByView: {
+    front: number;
+    profileLeft: number;
+    profileRight: number;
+    back: number;
+    top: number;
+    nape: number;
+  };
+  overallCoveragePct: number;
+  hairVisualScore: number;
+  parentedToHeadBone: boolean;
+  skeletonBonesIntact: number;
+  morphTargetsIntact: number;
+  passed: boolean;
+  notes: string[];
+}
+
+export interface VisualQualityBreakdown {
+  anatomyProportions: number; // 0..20
+  facialStructure: number;    // 0..25
+  hairRealism: number;        // 0..25
+  clothingAndMaterials: number; // 0..15
+  skinShading: number;        // 0..15
 }
 
 export interface InspectionReport {
@@ -303,7 +414,17 @@ export interface InspectionReport {
   skinningCoveragePct: number;
   degenerateTriangles: number;
   zeroLengthNormals: number;
-  score: number; // 0..100 technical health summary
+  nonUnitNormals: number;
+  invertedNormals: number;
+  score: number; // alias of technicalScore for backwards compatibility
+  technicalScore: number; // 0..100 topology, skinning, normals, viseme actuation, rig integrity
+  visualScore: number; // 0..100 anatomical proportions, facial volume, hair 3D coverage, materials
+  visualBreakdown: VisualQualityBreakdown;
+  meshDiagnostics: MeshTopologySummary[];
+  visemeTests: VisemeFunctionalResult[];
+  skinningReport: SkinningAuditReport;
+  normalsReport: NormalsAuditReport;
+  hairReport: HairDiagnosticReport;
   issues: InspectionIssue[];
 }
 

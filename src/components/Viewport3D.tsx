@@ -2,16 +2,66 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { VertexNormalsHelper } from 'three/examples/jsm/helpers/VertexNormalsHelper.js';
 import {
   CharacterInstance,
   moonbloc,
   resolveQualityConfig,
+  type HairGroupMetadata,
+  type InspectionReport,
   type LightingEnvironment,
   type ObjectSpec,
   type QualityProfileName,
 } from '../engine';
 
-export type CameraPreset = 'three_quarter' | 'front' | 'profile' | 'back' | 'top' | 'face' | 'full';
+export type CameraPreset =
+  | 'three_quarter'
+  | 'front'
+  | 'profile'
+  | 'back'
+  | 'top'
+  | 'face'
+  | 'full'
+  | 'mouth'
+  | 'teeth'
+  | 'hair_front'
+  | 'hair_profile_left'
+  | 'hair_profile_right';
+
+export type LabViewMode =
+  | 'none'
+  | 'anatomy'
+  | 'face'
+  | 'mouth'
+  | 'teeth'
+  | 'hair'
+  | 'skeleton'
+  | 'skinning'
+  | 'topology';
+
+export interface LabConfig {
+  mode: LabViewMode;
+  hairShowCap: boolean;
+  hairShowFollicles: boolean;
+  teethIsolateShell: boolean;
+  skinningMode: 'validity' | 'bone';
+  skinningBoneIndex: number;
+  topologyShowNormals: boolean;
+  topologyShowDefectPins: boolean;
+  topologyWireframe: boolean;
+}
+
+export const DEFAULT_LAB_CONFIG: LabConfig = {
+  mode: 'none',
+  hairShowCap: true,
+  hairShowFollicles: false,
+  teethIsolateShell: false,
+  skinningMode: 'validity',
+  skinningBoneIndex: 0,
+  topologyShowNormals: false,
+  topologyShowDefectPins: true,
+  topologyWireframe: false,
+};
 
 export interface Viewport3DHandle {
   setCameraPreset: (preset: CameraPreset) => void;
@@ -31,6 +81,8 @@ interface Viewport3DProps {
   showSkeleton: boolean;
   wireframe: boolean;
   showGrid: boolean;
+  labConfig?: LabConfig;
+  inspectionReport?: InspectionReport | null;
   onFrameTick?: (time: number, duration: number) => void;
 }
 
@@ -42,6 +94,11 @@ const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; targ
   top: { pos: [0, 2.35, 0.25], target: [0, 1.55, 0] },
   face: { pos: [0.16, 1.56, 0.72], target: [0, 1.46, 0] },
   full: { pos: [2.2, 1.65, 3.4], target: [0, 0.85, 0] },
+  mouth: { pos: [0.06, 1.43, 0.34], target: [0, 1.42, 0.06] },
+  teeth: { pos: [0.04, 1.42, 0.24], target: [0, 1.42, 0.06] },
+  hair_front: { pos: [0.12, 1.58, 0.68], target: [0, 1.54, 0] },
+  hair_profile_left: { pos: [0.68, 1.58, 0.08], target: [0, 1.54, 0] },
+  hair_profile_right: { pos: [-0.68, 1.58, 0.08], target: [0, 1.54, 0] },
 };
 
 interface LightingPresetConfig {
@@ -184,6 +241,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     showSkeleton,
     wireframe,
     showGrid,
+    labConfig = DEFAULT_LAB_CONFIG,
+    inspectionReport = null,
     onFrameTick,
   },
   ref
@@ -199,9 +258,31 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     animSpeed,
     showSkeleton,
     wireframe,
+    labConfig,
     onFrameTick,
   });
-  stateRef.current = { character, isPlaying, animSpeed, showSkeleton, wireframe, onFrameTick };
+  stateRef.current = { character, isPlaying, animSpeed, showSkeleton, wireframe, labConfig, onFrameTick };
+
+  // Non-destructive backup of original visibility, materials & color attributes during Lab mode
+  const labBackupRef = useRef<{
+    origVisible: Map<THREE.Object3D, boolean>;
+    origMaterial: Map<THREE.Mesh, THREE.Material | THREE.Material[]>;
+    origColorAttr: Map<THREE.BufferGeometry, THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null>;
+    tempMaterials: THREE.Material[];
+    tempGeometries: THREE.BufferGeometry[];
+    normalsHelpers: VertexNormalsHelper[];
+    follicleHolder: THREE.Group | null;
+    follicleSourceObj: THREE.Object3D | null;
+  }>({
+    origVisible: new Map(),
+    origMaterial: new Map(),
+    origColorAttr: new Map(),
+    tempMaterials: [],
+    tempGeometries: [],
+    normalsHelpers: [],
+    follicleHolder: null,
+    follicleSourceObj: null,
+  });
 
   const sceneRef = useRef<{
     scene: THREE.Scene;
@@ -210,6 +291,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     controls: OrbitControls;
     charGroup: THREE.Group;
     objGroup: THREE.Group;
+    labOverlayGroup: THREE.Group;
     grid: THREE.GridHelper;
     shadowMat: THREE.MeshBasicMaterial;
     groundMat: THREE.MeshStandardMaterial;
@@ -228,25 +310,40 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     const ctx = sceneRef.current;
     if (!ctx) return;
     const cfg = CAMERA_PRESETS[preset];
-    // Adjust camera distance and target height proportionally from infant (0.65m) to tall adult (2.05m)
-    const h = stateRef.current.character?.getBuilt().landmarks.totalHeight ?? 1.65;
+    const built = stateRef.current.character?.getBuilt();
+    const lm = built?.landmarks;
+    const h = lm?.totalHeight ?? 1.65;
     const hScale = THREE.MathUtils.clamp(h / 1.62, 0.42, 1.32);
     const isPortraitViewport = ctx.camera.aspect < 0.85;
     const aspectPad = isPortraitViewport ? 1.18 : 1.0;
+    const headH = lm ? Math.max(0.14, (lm.headTopY - lm.jawY) * 1.15) : h * 0.135;
+    const eyeY = lm ? lm.eyeY : h * 0.89;
+    const mouthY = lm ? lm.jawY + headH * 0.25 : h * 0.84;
 
     if (preset === 'face') {
-      const lm = stateRef.current.character?.getBuilt().landmarks;
-      const headH = lm ? Math.max(0.14, (lm.headTopY - lm.jawY) * 1.15) : h * 0.135;
-      const eyeY = lm ? lm.eyeY : h * 0.89;
       ctx.desiredTarget.set(0, eyeY, 0);
       ctx.desiredPos.set(
         headH * 0.58,
         eyeY + headH * 0.06,
         Math.max(0.32, headH * 2.95 * aspectPad)
       );
+    } else if (preset === 'mouth' || preset === 'teeth') {
+      const distMul = preset === 'teeth' ? 1.18 : 1.55;
+      const d = Math.max(0.16, headH * distMul * aspectPad);
+      ctx.desiredTarget.set(0, mouthY, built ? built.headDepth * 0.32 : 0.05);
+      ctx.desiredPos.set(d * 0.2, mouthY + headH * 0.02, (built ? built.headDepth * 0.32 : 0.05) + d);
+    } else if (preset === 'hair_front') {
+      const crownY = lm ? lm.headTopY - headH * 0.34 : h * 0.91;
+      const d = Math.max(0.28, headH * 2.4 * aspectPad);
+      ctx.desiredTarget.set(0, crownY, 0);
+      ctx.desiredPos.set(headH * 0.25, crownY + headH * 0.05, d);
+    } else if (preset === 'hair_profile_left' || preset === 'hair_profile_right') {
+      const crownY = lm ? lm.headTopY - headH * 0.34 : h * 0.91;
+      const d = Math.max(0.28, headH * 2.4 * aspectPad);
+      const sign = preset === 'hair_profile_left' ? 1 : -1;
+      ctx.desiredTarget.set(0, crownY, 0);
+      ctx.desiredPos.set(sign * d, crownY + headH * 0.05, headH * 0.16);
     } else if (preset === 'top') {
-      const lm = stateRef.current.character?.getBuilt().landmarks;
-      const headH = lm ? Math.max(0.14, (lm.headTopY - lm.jawY) * 1.15) : h * 0.135;
       const crownY = lm ? lm.headTopY - headH * 0.22 : h * 0.94;
       ctx.desiredTarget.set(0, crownY, -headH * 0.05);
       ctx.desiredPos.set(0, crownY + Math.max(0.36, headH * 2.6 * aspectPad), headH * 0.42);
@@ -398,13 +495,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
 
     const charGroup = new THREE.Group();
     const objGroup = new THREE.Group();
+    const labOverlayGroup = new THREE.Group();
     scene.add(charGroup);
     scene.add(objGroup);
+    scene.add(labOverlayGroup);
 
     const camera = new THREE.PerspectiveCamera(
       36,
       (container.clientWidth || 800) / Math.max(1, container.clientHeight || 600),
-      0.08,
+      0.04,
       60
     );
     camera.position.set(1.55, 1.38, 2.35);
@@ -413,7 +512,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     controls.target.set(0, 0.9, 0);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.07;
-    controls.minDistance = 0.28;
+    controls.minDistance = 0.09;
     controls.maxDistance = 12;
     controls.maxPolarAngle = Math.PI * 0.495;
     controls.touches = {
@@ -429,6 +528,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       controls,
       charGroup,
       objGroup,
+      labOverlayGroup,
       grid,
       shadowMat,
       groundMat,
@@ -503,6 +603,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           uiEmitAccum = 0;
           s.onFrameTick(s.character.getAnimationTime(), s.character.getAnimationDuration());
         }
+      }
+
+      // Sync Lab helpers (normals + follicle root markers attached to animated Head/HairGroup)
+      const lb = labBackupRef.current;
+      if (lb.follicleHolder && lb.follicleSourceObj) {
+        lb.follicleHolder.matrix.copy(lb.follicleSourceObj.matrixWorld);
+      }
+      for (let i = 0; i < lb.normalsHelpers.length; i++) {
+        lb.normalsHelpers[i].update();
       }
 
       if (ctx.transitioning) {
@@ -628,12 +737,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       const charObj = character.getObject3D();
       charObj.position.set(sceneMode === 'mixed' ? -0.45 : 0, 0, 0);
       ctx.charGroup.add(charObj);
-      if (showSkeleton) {
+      if (showSkeleton || labConfig.mode === 'skeleton') {
         const helper = new THREE.SkeletonHelper(character.getBuilt().root);
         const hMat = helper.material as THREE.LineBasicMaterial;
         hMat.depthTest = false;
         hMat.transparent = true;
-        hMat.opacity = 0.9;
+        hMat.opacity = 0.92;
         ctx.skelHelper = helper;
         ctx.scene.add(helper);
       }
@@ -647,12 +756,362 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         rebuildCameraPreset('three_quarter');
       }
     }
-  }, [character, sceneMode, showSkeleton]);
+  }, [character, sceneMode, showSkeleton, labConfig.mode]);
 
-  // Sync wireframe toggle across character & object meshes
+  // Apply non-destructive 3D Validation Laboratory modes (isolation, follicles, skinning heatmap, normals, defect pins)
   useEffect(() => {
     const ctx = sceneRef.current;
     if (!ctx) return;
+
+    const lb = labBackupRef.current;
+
+    const cleanupLabOverrides = () => {
+      lb.origMaterial.forEach((mat, mesh) => {
+        mesh.material = mat;
+      });
+      lb.origMaterial.clear();
+
+      lb.origColorAttr.forEach((attr, geo) => {
+        if (attr) geo.setAttribute('color', attr);
+        else geo.deleteAttribute('color');
+      });
+      lb.origColorAttr.clear();
+
+      lb.origVisible.forEach((vis, obj) => {
+        obj.visible = vis;
+      });
+      lb.origVisible.clear();
+
+      lb.tempMaterials.forEach((m) => m.dispose());
+      lb.tempMaterials = [];
+      lb.tempGeometries.forEach((g) => g.dispose());
+      lb.tempGeometries = [];
+      lb.normalsHelpers.forEach((nh) => nh.dispose());
+      lb.normalsHelpers = [];
+      lb.follicleHolder = null;
+      lb.follicleSourceObj = null;
+      ctx.labOverlayGroup.clear();
+    };
+
+    cleanupLabOverrides();
+
+    if (!character || (sceneMode !== 'character' && sceneMode !== 'mixed')) {
+      return;
+    }
+
+    const built = character.getBuilt();
+    const mode = labConfig.mode;
+    const isWire = wireframe || (mode === 'topology' && labConfig.topologyWireframe);
+
+    // Apply wireframe flag first on original materials (unless overridden below)
+    const setWire = (root: THREE.Object3D, flag: boolean) => {
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh && mesh.material) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          mats.forEach((m) => {
+            if ('wireframe' in m) (m as THREE.MeshStandardMaterial).wireframe = flag;
+          });
+        }
+      });
+    };
+    setWire(ctx.charGroup, isWire);
+    setWire(ctx.objGroup, wireframe);
+
+    if (mode === 'none') return cleanupLabOverrides;
+
+    // Classify mesh/group roles cleanly
+    const isChildOfNamed = (obj: THREE.Object3D, groupName: string): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur && cur !== built.root) {
+        if (cur.name === groupName || (groupName === 'Accessory' && cur.name.startsWith('Accessory'))) {
+          return true;
+        }
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const DENTAL_NAMES = new Set([
+      'OralCavity',
+      'Palate',
+      'UpperGums',
+      'UpperTeeth',
+      'LowerTeeth',
+      'LowerGums',
+      'LowerTeethArch',
+      'Tongue',
+    ]);
+    const BODY_LIMB_NAMES = new Set([
+      'BodyMesh',
+      'LeftHandMesh',
+      'RightHandMesh',
+      'LeftFootMesh',
+      'RightFootMesh',
+    ]);
+
+    const saveVis = (obj: THREE.Object3D) => {
+      if (!lb.origVisible.has(obj)) lb.origVisible.set(obj, obj.visible);
+    };
+
+    // 1. Visibility Isolation per mode
+    built.root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      const isInst = Boolean((obj as THREE.InstancedMesh).isInstancedMesh);
+      if (!mesh.isMesh && !isInst) return;
+
+      const name = obj.name || '';
+      const isClothing = isChildOfNamed(obj, 'ClothingGroup');
+      const isHair = name.startsWith('Hair') || isChildOfNamed(obj, 'HairGroup');
+      const isHairCap =
+        name.includes('ScalpCap') || name.includes('CrownBase') || name.includes('CrownVolume');
+      const isAccessory = isChildOfNamed(obj, 'Accessory');
+      const isBody = BODY_LIMB_NAMES.has(name);
+      const isDental = DENTAL_NAMES.has(name);
+
+      saveVis(obj);
+
+      if (mode === 'anatomy') {
+        obj.visible = !isClothing && !isHair && !isAccessory;
+      } else if (mode === 'face' || mode === 'mouth') {
+        obj.visible = !isClothing && !isHair && !isAccessory && !isBody;
+      } else if (mode === 'teeth') {
+        if (labConfig.teethIsolateShell) {
+          obj.visible = isDental;
+        } else {
+          obj.visible = !isClothing && !isHair && !isAccessory && !isBody;
+        }
+      } else if (mode === 'hair') {
+        if (isClothing || isAccessory) obj.visible = false;
+        else if (isHair && isHairCap && !labConfig.hairShowCap) obj.visible = false;
+        else obj.visible = true;
+      } else if (mode === 'skinning') {
+        obj.visible = !isHair && !isAccessory;
+      }
+    });
+
+    // 2. Mode-specific material & overlay visualizations
+    if (mode === 'skeleton') {
+      built.root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.visible || !mesh.material) return;
+        lb.origMaterial.set(mesh, mesh.material);
+        const xrayMat = new THREE.MeshStandardMaterial({
+          color: 0x64748b,
+          roughness: 0.7,
+          metalness: 0.1,
+          transparent: true,
+          opacity: 0.22,
+          depthWrite: false,
+        });
+        lb.tempMaterials.push(xrayMat);
+        mesh.material = xrayMat;
+      });
+    } else if (mode === 'skinning') {
+      const boneCount = built.rig.skeleton.bones.length;
+      const targetBoneIdx = THREE.MathUtils.clamp(labConfig.skinningBoneIndex, 0, Math.max(0, boneCount - 1));
+      const rootRef = built.root;
+
+      const hasBoneAncestor = (obj: THREE.Object3D): boolean => {
+        let cur = obj.parent;
+        while (cur && cur !== rootRef) {
+          if ((cur as THREE.Bone).isBone) return true;
+          cur = cur.parent;
+        }
+        return false;
+      };
+
+      built.root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.visible || !mesh.geometry?.attributes.position) return;
+        const geo = mesh.geometry;
+        const pos = geo.attributes.position as THREE.BufferAttribute;
+        const vCount = pos.count;
+        const colors = new Float32Array(vCount * 3);
+
+        const isSkinned = Boolean((obj as THREE.SkinnedMesh).isSkinnedMesh);
+        const sw = geo.attributes.skinWeight as THREE.BufferAttribute | undefined;
+        const si = geo.attributes.skinIndex as THREE.BufferAttribute | undefined;
+        const rigidAttached = hasBoneAncestor(obj);
+
+        for (let i = 0; i < vCount; i++) {
+          let r = 0.2;
+          let g = 0.24;
+          let b = 0.32;
+
+          if (labConfig.skinningMode === 'validity') {
+            if (rigidAttached && !isSkinned) {
+              // Rigid bone-parented part (eyes, teeth, lips, ears) -> cool slate blue
+              r = 0.34;
+              g = 0.56;
+              b = 0.88;
+            } else if (!isSkinned || !sw || !si) {
+              // Unbound deformable mesh -> red alert
+              r = 0.94;
+              g = 0.18;
+              b = 0.18;
+            } else {
+              const ws = [sw.getX(i), sw.getY(i), sw.getZ(i), sw.getW(i)];
+              const bs = [si.getX(i), si.getY(i), si.getZ(i), si.getW(i)];
+              const badBone = bs.some((bi) => !Number.isFinite(bi) || bi < 0 || bi >= boneCount);
+              const badW = ws.some((w) => !Number.isFinite(w) || w < -1e-4);
+              const sum = ws[0] + ws[1] + ws[2] + ws[3];
+              if (badBone || !Number.isFinite(sum) || sum < 0.05) {
+                r = 0.94;
+                g = 0.18;
+                b = 0.18;
+              } else if (badW || Math.abs(sum - 1.0) > 0.02) {
+                r = 0.96;
+                g = 0.65;
+                b = 0.12;
+              } else {
+                r = 0.14;
+                g = 0.84;
+                b = 0.44;
+              }
+            }
+          } else {
+            // Single-bone weight heatmap
+            let bw = 0;
+            if (isSkinned && sw && si) {
+              if (Math.round(si.getX(i)) === targetBoneIdx) bw += sw.getX(i);
+              if (Math.round(si.getY(i)) === targetBoneIdx) bw += sw.getY(i);
+              if (Math.round(si.getZ(i)) === targetBoneIdx) bw += sw.getZ(i);
+              if (Math.round(si.getW(i)) === targetBoneIdx) bw += sw.getW(i);
+            }
+            bw = THREE.MathUtils.clamp(bw, 0, 1);
+            if (bw <= 0.002) {
+              r = 0.18;
+              g = 0.21;
+              b = 0.28;
+            } else if (bw < 0.35) {
+              const t = bw / 0.35;
+              r = 0.1;
+              g = THREE.MathUtils.lerp(0.35, 0.85, t);
+              b = 0.95;
+            } else if (bw < 0.7) {
+              const t = (bw - 0.35) / 0.35;
+              r = THREE.MathUtils.lerp(0.1, 0.95, t);
+              g = 0.9;
+              b = THREE.MathUtils.lerp(0.95, 0.15, t);
+            } else {
+              const t = (bw - 0.7) / 0.3;
+              r = 0.98;
+              g = THREE.MathUtils.lerp(0.9, 0.18, t);
+              b = 0.14;
+            }
+          }
+
+          colors[i * 3] = r;
+          colors[i * 3 + 1] = g;
+          colors[i * 3 + 2] = b;
+        }
+
+        if (!lb.origColorAttr.has(geo)) {
+          lb.origColorAttr.set(geo, geo.getAttribute('color') ?? null);
+        }
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+        lb.origMaterial.set(mesh, mesh.material);
+        const heatMat = new THREE.MeshLambertMaterial({
+          vertexColors: true,
+          wireframe: isWire,
+        });
+        lb.tempMaterials.push(heatMat);
+        mesh.material = heatMat;
+      });
+    } else if (mode === 'hair' && labConfig.hairShowFollicles) {
+      const headBone = built.rig.bonesByName.get('Head');
+      const hairGroup = headBone?.getObjectByName('HairGroup') ?? built.root.getObjectByName('HairGroup');
+      const meta = hairGroup?.userData.hairMeta as HairGroupMetadata | undefined;
+      const pts = meta?.folliclePositions ?? [];
+      if (hairGroup && pts.length > 0) {
+        const dotGeo = new THREE.SphereGeometry(Math.max(0.0018, built.headWidth * 0.015), 6, 5);
+        const dotMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, depthTest: false, transparent: true, opacity: 0.9 });
+        const inst = new THREE.InstancedMesh(dotGeo, dotMat, pts.length);
+        const m4 = new THREE.Matrix4();
+        for (let i = 0; i < pts.length; i++) {
+          m4.makeTranslation(pts[i][0], pts[i][1], pts[i][2]);
+          inst.setMatrixAt(i, m4);
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        inst.renderOrder = 10;
+
+        const holder = new THREE.Group();
+        holder.matrixAutoUpdate = false;
+        hairGroup.updateWorldMatrix(true, false);
+        holder.matrix.copy(hairGroup.matrixWorld);
+        holder.add(inst);
+        ctx.labOverlayGroup.add(holder);
+
+        lb.tempGeometries.push(dotGeo);
+        lb.tempMaterials.push(dotMat);
+        lb.follicleHolder = holder;
+        lb.follicleSourceObj = hairGroup;
+      }
+    } else if (mode === 'topology') {
+      if (labConfig.topologyShowDefectPins && inspectionReport) {
+        const degPts: Array<[number, number, number]> = [];
+        const normPts: Array<[number, number, number]> = [];
+        for (const d of inspectionReport.meshDiagnostics) {
+          for (const p of d.degeneratePositions) degPts.push(p);
+          for (const p of d.badNormalPositions) normPts.push(p);
+        }
+
+        if (degPts.length > 0) {
+          const g = new THREE.SphereGeometry(0.009, 8, 6);
+          const m = new THREE.MeshBasicMaterial({ color: 0xff2244, depthTest: false });
+          const im = new THREE.InstancedMesh(g, m, degPts.length);
+          const mat4 = new THREE.Matrix4();
+          degPts.forEach((p, idx) => {
+            mat4.makeTranslation(p[0], p[1], p[2]);
+            im.setMatrixAt(idx, mat4);
+          });
+          im.instanceMatrix.needsUpdate = true;
+          im.renderOrder = 12;
+          ctx.labOverlayGroup.add(im);
+          lb.tempGeometries.push(g);
+          lb.tempMaterials.push(m);
+        }
+
+        if (normPts.length > 0) {
+          const g = new THREE.SphereGeometry(0.007, 8, 6);
+          const m = new THREE.MeshBasicMaterial({ color: 0xf59e0b, depthTest: false });
+          const im = new THREE.InstancedMesh(g, m, normPts.length);
+          const mat4 = new THREE.Matrix4();
+          normPts.forEach((p, idx) => {
+            mat4.makeTranslation(p[0], p[1], p[2]);
+            im.setMatrixAt(idx, mat4);
+          });
+          im.instanceMatrix.needsUpdate = true;
+          im.renderOrder = 11;
+          ctx.labOverlayGroup.add(im);
+          lb.tempGeometries.push(g);
+          lb.tempMaterials.push(m);
+        }
+      }
+
+      if (labConfig.topologyShowNormals) {
+        const targetMeshes = ['HeadMesh', 'UpperLip', 'LowerLip', 'Tongue', 'LeftHandMesh'];
+        built.root.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh || !mesh.visible) return;
+          if (!targetMeshes.includes(mesh.name)) return;
+          const nh = new VertexNormalsHelper(mesh, 0.011, 0x38bdf8);
+          ctx.labOverlayGroup.add(nh);
+          lb.normalsHelpers.push(nh);
+        });
+      }
+    }
+
+    return cleanupLabOverrides;
+  }, [character, sceneMode, labConfig, inspectionReport, wireframe]);
+
+  // Sync wireframe toggle across objects when Lab mode is none
+  useEffect(() => {
+    const ctx = sceneRef.current;
+    if (!ctx) return;
+    if (labConfig.mode !== 'none') return;
     const applyWire = (root: THREE.Object3D) => {
       root.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
@@ -668,7 +1127,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     };
     applyWire(ctx.charGroup);
     applyWire(ctx.objGroup);
-  }, [wireframe, character, sceneObjects, sceneMode]);
+  }, [wireframe, character, sceneObjects, sceneMode, labConfig.mode]);
 
   // Sync Procedural Objects
   useEffect(() => {

@@ -285,10 +285,14 @@ export function CharacterPanel({ spec, onPatch, onLoadPreset }: CharacterPanelPr
             <SliderRow label="Largeur" value={spec.head.width} min={0.85} max={1.2} onChange={(width) => onPatch({ head: { width } })} />
             <SliderRow label="Hauteur" value={spec.head.height} min={0.85} max={1.2} onChange={(height) => onPatch({ head: { height } })} />
             <SliderRow label="Profondeur" value={spec.head.depth} min={0.85} max={1.2} onChange={(depth) => onPatch({ head: { depth } })} />
+            <SliderRow label="Hauteur du front" value={spec.head.foreheadHeight} min={0.8} max={1.2} onChange={(foreheadHeight) => onPatch({ head: { foreheadHeight } })} />
+            <SliderRow label="Inclinaison du front" value={spec.head.foreheadSlope ?? 0.25} min={-0.5} max={0.8} onChange={(foreheadSlope) => onPatch({ head: { foreheadSlope } })} />
+            <SliderRow label="Volume pommettes" value={spec.head.cheekboneFullness} min={0} max={1} onChange={(cheekboneFullness) => onPatch({ head: { cheekboneFullness } })} />
             <SliderRow label="Largeur mâchoire" value={spec.head.jawWidth} min={0.75} max={1.25} onChange={(jawWidth) => onPatch({ head: { jawWidth } })} />
             <SliderRow label="Longueur menton" value={spec.head.chinLength} min={0.75} max={1.25} onChange={(chinLength) => onPatch({ head: { chinLength } })} />
-            <SliderRow label="Volume pommettes" value={spec.head.cheekboneFullness} min={0} max={1} onChange={(cheekboneFullness) => onPatch({ head: { cheekboneFullness } })} />
             <SliderRow label="Taille oreilles" value={spec.head.earSize} min={0.7} max={1.4} onChange={(earSize) => onPatch({ head: { earSize } })} />
+            <SliderRow label="Position oreilles" value={spec.head.earPosition ?? 0} min={-1} max={1} onChange={(earPosition) => onPatch({ head: { earPosition } })} />
+            <SliderRow label="Écartement oreilles" value={spec.head.earAngle} min={0} max={1} onChange={(earAngle) => onPatch({ head: { earAngle } })} />
           </>
         )}
 

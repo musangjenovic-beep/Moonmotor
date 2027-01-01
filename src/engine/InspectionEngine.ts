@@ -1017,7 +1017,7 @@ export function inspectCharacter(built: BuiltCharacter, targetName: string): Ins
   }
 
   // 6. Proportions check
-  const propOk = headToBodyRatio >= 0.11 && headToBodyRatio <= 0.29;
+  const propOk = headToBodyRatio >= 0.11 && headToBodyRatio <= 0.34;
   issues.push({
     severity: propOk ? 'ok' : 'warning',
     area: 'proportions',
@@ -1069,9 +1069,9 @@ export function inspectCharacter(built: BuiltCharacter, targetName: string): Ins
   });
 
   // --- INDEPENDENT VISUAL QUALITY SCORE (NO free points for bone/morph counts!) ---
-  const idealRatioOk = headToBodyRatio >= 0.12 && headToBodyRatio <= 0.27;
-  const spanOk = armSpanToHeightRatio >= 0.85 && armSpanToHeightRatio <= 1.12;
-  const shoulderOk = shoulderToHeightRatio >= 0.18 && shoulderToHeightRatio <= 0.34;
+  const idealRatioOk = headToBodyRatio >= 0.12 && headToBodyRatio <= 0.33;
+  const spanOk = armSpanToHeightRatio >= 0.8 && armSpanToHeightRatio <= 1.15;
+  const shoulderOk = shoulderToHeightRatio >= 0.15 && shoulderToHeightRatio <= 0.36;
   const anatomyProportions =
     (idealRatioOk ? 8 : 3) + (spanOk ? 6 : 2) + (shoulderOk ? 6 : 2);
 

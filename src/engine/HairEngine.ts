@@ -82,8 +82,8 @@ function snapToCraniumSurface(
   clearanceM = -0.001
 ): THREE.Vector3 {
   const ox = 0;
-  const oy = headH * 0.56;
-  const oz = -headD * 0.085;
+  const oy = headH * 0.585;
+  const oz = -headD * 0.048;
   const dir = new THREE.Vector3(pt.x - ox, pt.y - oy, pt.z - oz);
   const len = dir.length();
   if (len < 1e-5) return pt.clone();
@@ -565,13 +565,13 @@ export function buildHairGroup(
 
   const isCoily = h.style === 'afro' || h.style === 'curly';
   const primaryMat = matEngine.createMaterial('hair', mainHex, {
-    roughness: isCoily ? 0.86 : 0.66,
+    roughness: isCoily ? 0.76 : 0.54,
     metalness: 0.0,
     clearcoat: 0.0,
-    normalScale: isCoily ? 0.3 : 0.38,
-    sheen: isCoily ? 0.28 : 0.44,
-    sheenRoughness: isCoily ? 0.86 : 0.72,
-    envMapIntensity: 0.34,
+    normalScale: isCoily ? 0.22 : 0.26,
+    sheen: isCoily ? 0.34 : 0.52,
+    sheenRoughness: isCoily ? 0.78 : 0.62,
+    envMapIntensity: 0.42,
     textureSize: quality.textureSize,
     vertexColors: true,
   });
@@ -763,17 +763,17 @@ export function buildHairGroup(
         ctrlPts.push(pt);
       }
 
-      const wScale = tier === 4 ? 0.62 : 0.76 + rand() * 0.46; // mix fine flyaways into base layer!
+      const wScale = tier === 4 ? 0.78 : 0.88 + rand() * 0.34; // sculpted Pixar hair clumps
       const g = createHairRibbonGeometry(
         new THREE.CatmullRomCurve3(ctrlPts),
         opts.segs,
         headW * opts.widthFrac * wScale,
-        headW * opts.thickFrac * (0.8 + rand() * 0.36),
+        headW * opts.thickFrac * (0.85 + rand() * 0.3),
         (rand() - 0.5) * opts.twistMax,
         opts.taperTip,
-        { upHint: outN, rootTaper: 0.76, subGroove: 0.28 }
+        { upHint: outN, rootTaper: 0.78, subGroove: 0.18 }
       );
-      paintStrandVertexColors(g, 0.8 + rand() * 0.36, 0.2 + rand() * 0.68, 0.56, 1.2 + tier * 0.03);
+      paintStrandVertexColors(g, 0.82 + rand() * 0.32, 0.24 + rand() * 0.64, 0.58, 1.22 + tier * 0.025);
       lockGeos.push(g);
       recordStrand(rootPos, rootDir, 'parting');
     }
@@ -834,11 +834,11 @@ export function buildHairGroup(
         const bg = createHairRibbonGeometry(
           new THREE.CatmullRomCurve3(ctrlPts),
           opts.segs,
-          headW * opts.widthFrac * (0.82 + rand() * 0.44),
-          headW * opts.thickFrac * 0.92,
+          headW * opts.widthFrac * (0.88 + rand() * 0.36),
+          headW * opts.thickFrac * 0.96,
           (rand() - 0.5) * opts.twistMax * 0.8,
           opts.taperTip,
-          { upHint: outN, rootTaper: 0.78, subGroove: 0.26 }
+          { upHint: outN, rootTaper: 0.8, subGroove: 0.18 }
         );
         paintStrandVertexColors(bg, 0.78 + rand() * 0.34, 0.18 + rand() * 0.6, 0.54, 1.16);
         lockGeos.push(bg);
@@ -945,11 +945,11 @@ export function buildHairGroup(
         const fg = createHairRibbonGeometry(
           new THREE.CatmullRomCurve3([p0, p1, p2, p3]),
           fSegs,
-          headW * opts.widthFrac * (opts.withFringe ? 0.86 + rand() * 0.34 : 0.68 + rand() * 0.32),
-          headW * opts.thickFrac * (opts.withFringe ? 0.86 : 0.78),
+          headW * opts.widthFrac * (opts.withFringe ? 0.9 + rand() * 0.3 : 0.74 + rand() * 0.28),
+          headW * opts.thickFrac * (opts.withFringe ? 0.92 : 0.82),
           (rand() - 0.5) * 0.12,
           0.07,
-          { upHint: outN, rootTaper: 0.72, subGroove: 0.24 }
+          { upHint: outN, rootTaper: 0.76, subGroove: 0.16 }
         );
         paintStrandVertexColors(fg, 0.88 + rand() * 0.28, 0.35 + rand() * 0.55, 0.6, 1.24);
         lockGeos.push(fg);
@@ -1138,8 +1138,8 @@ export function buildHairGroup(
       const handedness = i % 2 === 0 ? 1 : -1;
       const lockLen = headH * (isFront ? 0.29 : isCrown ? 0.44 : 0.5) * len * (0.8 + rand() * 0.4);
       const turns = Math.min(1.85, (1.25 + rand() * 0.95) / Math.max(0.7, Math.min(1.4, curlScale)));
-      const ribbonHalfW = headW * (0.02 + rand() * 0.009) * Math.max(0.82, Math.min(1.14, curlScale * 0.9));
-      const coilRadius = Math.max(ribbonHalfW * 1.9, headW * (0.026 + rand() * 0.02) * curlScale);
+      const ribbonHalfW = headW * (0.02 + rand() * 0.007) * Math.max(0.82, Math.min(1.1, curlScale * 0.9));
+      const coilRadius = Math.max(ribbonHalfW * 2.05, headW * (0.028 + rand() * 0.02) * curlScale);
       const phase = rand() * Math.PI * 2;
       const sideAxis = new THREE.Vector3(-n.z, 0, n.x).normalize();
       if (sideAxis.lengthSq() < 0.01) sideAxis.set(1, 0, 0);
@@ -1149,11 +1149,11 @@ export function buildHairGroup(
       for (let k = 0; k <= 16; k++) {
         const t = k / 16;
         const drop = t * lockLen;
-        const archOut = headW * (0.056 * Math.sin(t * Math.PI * 0.85) * vol + 0.024 * Math.min(1, t * 3.5));
+        const archOut = headW * (0.052 * Math.sin(t * Math.PI * 0.85) * vol + 0.022 * Math.min(1, t * 3.2));
         const helixEnv = Math.pow(Math.min(1, t * 2.1), 1.35) * THREE.MathUtils.lerp(1.0, 0.72, t);
         const ang = phase + handedness * t * turns * Math.PI * 2;
         const outBob = (0.48 + Math.cos(ang) * 0.52) * coilRadius * helixEnv;
-        const yLift = isCrown ? headH * 0.068 * Math.sin(Math.min(1, t * 1.8) * Math.PI) * vol : headH * 0.024 * (1 - t);
+        const yLift = isCrown ? headH * 0.044 * Math.sin(Math.min(1, t * 1.45) * Math.PI) * vol : headH * 0.02 * (1 - t);
         pts.push(
           new THREE.Vector3(
             f.rootPos.x + f.normal.x * archOut + outAxis.x * outBob + sideAxis.x * Math.sin(ang) * coilRadius * helixEnv,
@@ -1166,10 +1166,10 @@ export function buildHairGroup(
         new THREE.CatmullRomCurve3(pts),
         curlySegs,
         ribbonHalfW,
-        headW * 0.0085,
-        handedness * (0.16 + rand() * 0.2),
+        headW * 0.008,
+        handedness * (0.12 + rand() * 0.14),
         0.14,
-        { upHint: f.normal, rootTaper: 0.72, subGroove: 0.24 }
+        { upHint: f.normal, rootTaper: 0.68, subGroove: 0.14 }
       );
       paintStrandVertexColors(g, 0.84 + rand() * 0.34, 0.26 + rand() * 0.62, 0.58, 1.22);
       lockGeos.push(g);
@@ -1209,18 +1209,18 @@ export function buildHairGroup(
       name: 'HairWavyLayeredStrands',
       count,
       segs,
-      widthFrac: 0.016,
-      thickFrac: 0.0062,
-      waveAmpFrac: 0.054 * curlScale,
-      waveFreq: 2.35,
-      waveCoherence: 0.85,
+      widthFrac: 0.022,
+      thickFrac: 0.0086,
+      waveAmpFrac: 0.056 * curlScale,
+      waveFreq: 2.25,
+      waveCoherence: 0.88,
       dropMul: 1.18,
       flareMul: 0.62,
       spreadStart: 0.14,
       withFringe: false,
       softFrontWisps: true,
       partOffset: 0.03,
-      twistMax: 0.16,
+      twistMax: 0.15,
       taperTip: 0.06,
     });
   } else if (h.style === 'bangs') {
@@ -1250,8 +1250,8 @@ export function buildHairGroup(
       name: 'HairBangsLayeredStrands',
       count,
       segs,
-      widthFrac: 0.015,
-      thickFrac: 0.0058,
+      widthFrac: 0.021,
+      thickFrac: 0.0082,
       waveAmpFrac: 0.015,
       waveFreq: 1.1,
       dropMul: 1.12,
@@ -1290,8 +1290,8 @@ export function buildHairGroup(
       name: 'HairLongLayeredRibbons',
       count,
       segs,
-      widthFrac: 0.0155,
-      thickFrac: 0.0056,
+      widthFrac: 0.0215,
+      thickFrac: 0.008,
       waveAmpFrac: 0.008,
       waveFreq: 0.8,
       dropMul: 1.32,
@@ -1378,22 +1378,22 @@ export function buildHairGroup(
       const tangent3 = tangent2.clone().addScaledVector(n3, -tangent2.dot(n3)).normalize();
       const p3 = p2.clone().addScaledVector(n3, isMessy ? lift * 0.12 : -lift * 0.04).addScaledVector(tangent3, length * 0.33);
 
-      const widthMul = i % 4 === 3 ? 0.64 : 0.78 + rand() * 0.44;
+      const widthMul = i % 4 === 3 ? 0.78 : 0.88 + rand() * 0.36;
       const g = createHairRibbonGeometry(
         new THREE.CatmullRomCurve3([f.rootPos, p1, p2, p3]),
         shortSegs,
-        headW * (isMessy ? 0.022 : 0.024) * widthMul,
-        headW * 0.0085,
+        headW * (isMessy ? 0.029 : 0.032) * widthMul,
+        headW * 0.0115,
         (rand() - 0.5) * (isMessy ? 0.16 : 0.08),
-        0.07,
-        { upHint: f.normal, rootTaper: 0.8, subGroove: 0.26 }
+        0.08,
+        { upHint: f.normal, rootTaper: 0.82, subGroove: 0.16 }
       );
       paintStrandVertexColors(g, 0.82 + rand() * 0.34, 0.24 + rand() * 0.58, 0.54, isMessy ? 1.24 : 1.18);
       lockGeos.push(g);
       recordStrand(f.rootPos, f.dir, f.zone);
     }
 
-    // Fine textured forehead fringe wisps blended seamlessly into the front hairline
+    // Sculpted Pixar forehead fringe clumps blended seamlessly into the front hairline
     const frontCount = Math.max(26, Math.round((isMessy ? 56 : 42) * dens * tuftScale));
     for (let i = 0; i < frontCount; i++) {
       const u = (i / Math.max(1, frontCount - 1)) * 2 - 1;
@@ -1414,11 +1414,11 @@ export function buildHairGroup(
       const fg = createHairRibbonGeometry(
         new THREE.CatmullRomCurve3([p0, p1, p2]),
         shortSegs,
-        headW * (0.0135 + rand() * 0.007),
-        headW * 0.0054,
+        headW * (0.018 + rand() * 0.008),
+        headW * 0.0074,
         (rand() - 0.5) * 0.14,
-        0.05,
-        { upHint: outN, rootTaper: 0.72, subGroove: 0.24 }
+        0.06,
+        { upHint: outN, rootTaper: 0.76, subGroove: 0.16 }
       );
       paintStrandVertexColors(fg, 0.86 + rand() * 0.3, 0.34 + rand() * 0.54, 0.6, 1.24);
       lockGeos.push(fg);

@@ -10,7 +10,7 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
   {
     id: 'preset_noah',
     name: 'Noah (Afro & Pull gris)',
-    archetype: 'youth',
+    archetype: 'stylized',
     head: {
       skullShape: 'round',
       width: 1.05,
@@ -24,9 +24,9 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
       earAngle: 0.25,
     },
     eyes: {
-      size: 1.18,
+      size: 1.06,
       shape: 'round',
-      color: '#4a2c18',
+      color: '#5c3419',
       spacing: 1.03,
       verticalOffset: 0.0,
       browThickness: 1.05,
@@ -100,7 +100,7 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
   {
     id: 'preset_clara',
     name: 'Clara (Veste & Cheveux longs)',
-    archetype: 'human',
+    archetype: 'stylized',
     head: {
       skullShape: 'oval',
       width: 0.96,
@@ -114,9 +114,9 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
       earAngle: 0.16,
     },
     eyes: {
-      size: 1.05,
+      size: 1.04,
       shape: 'almond',
-      color: '#3b6d5b',
+      color: '#2e8b6e',
       spacing: 1.0,
       verticalOffset: 0.0,
       browThickness: 0.85,
@@ -190,7 +190,7 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
   {
     id: 'preset_malik',
     name: 'Malik (Tresses & Athlétique)',
-    archetype: 'human',
+    archetype: 'stylized',
     head: {
       skullShape: 'square',
       width: 1.0,
@@ -204,9 +204,9 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
       earAngle: 0.16,
     },
     eyes: {
-      size: 0.92,
+      size: 0.98,
       shape: 'almond',
-      color: '#322015',
+      color: '#462b19',
       spacing: 1.0,
       verticalOffset: 0.0,
       browThickness: 1.25,
@@ -280,7 +280,7 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
   {
     id: 'preset_maya',
     name: 'Maya (Bébé, 1 an)',
-    archetype: 'youth',
+    archetype: 'stylized',
     head: {
       skullShape: 'round',
       width: 1.06,
@@ -294,9 +294,9 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
       earAngle: 0.24,
     },
     eyes: {
-      size: 1.24,
+      size: 1.08,
       shape: 'round',
-      color: '#5a3a22',
+      color: '#6b4223',
       spacing: 1.05,
       verticalOffset: 0.0,
       browThickness: 0.72,
@@ -370,7 +370,7 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
   {
     id: 'preset_leo',
     name: 'Léo (Enfant, 7 ans)',
-    archetype: 'youth',
+    archetype: 'stylized',
     head: {
       skullShape: 'round',
       width: 1.02,
@@ -384,9 +384,9 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
       earAngle: 0.24,
     },
     eyes: {
-      size: 1.16,
+      size: 1.06,
       shape: 'wide',
-      color: '#2f658d',
+      color: '#2576b0',
       spacing: 1.02,
       verticalOffset: 0.0,
       browThickness: 0.92,
@@ -460,7 +460,7 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
   {
     id: 'preset_henri',
     name: 'Henri (Senior, 72 ans)',
-    archetype: 'human',
+    archetype: 'stylized',
     head: {
       skullShape: 'oval',
       width: 1.0,
@@ -474,9 +474,9 @@ export const DEMO_CHARACTER_PRESETS: CharacterSpec[] = [
       earAngle: 0.2,
     },
     eyes: {
-      size: 0.94,
+      size: 0.98,
       shape: 'hooded',
-      color: '#5b6c75',
+      color: '#4e788e',
       spacing: 1.0,
       verticalOffset: 0.0,
       browThickness: 1.22,

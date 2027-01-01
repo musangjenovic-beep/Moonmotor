@@ -187,8 +187,8 @@ export function generateFaceMorphTargets(
         const dBrow = Math.hypot(bx / (w * 0.65), (by - bY) / (h * 0.125));
         const browInfluence = falloff(dBrow, 1.0) * (bz > hd * 0.12 ? 1 : 0);
 
-        const dLeftEye = Math.hypot((bx - eX) / (w * 0.22), (by - eY) / (h * 0.095));
-        const dRightEye = Math.hypot((bx + eX) / (w * 0.22), (by - eY) / (h * 0.095));
+        const dLeftEye = Math.hypot((bx - eX) / (w * 0.25), (by - eY) / (h * 0.125));
+        const dRightEye = Math.hypot((bx + eX) / (w * 0.25), (by - eY) / (h * 0.125));
 
         const dLeftCheek = Math.hypot((bx - w * 0.27) / (w * 0.26), (by - bounds.cheekY) / (h * 0.16));
         const dRightCheek = Math.hypot((bx + w * 0.27) / (w * 0.26), (by - bounds.cheekY) / (h * 0.16));

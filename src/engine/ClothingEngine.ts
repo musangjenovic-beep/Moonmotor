@@ -163,8 +163,8 @@ export function buildClothingParts(
         ax, y, z,
         0, lm.shoulderY + H * 0.012, H * 0.008,
         0, lm.shoulderY + H * 0.14, H * 0.01,
-        H * (isJacket ? 0.042 : 0.038),
-        H * 0.052
+        H * (isJacket ? 0.036 : 0.033),
+        H * 0.046
       );
       d = smax(d, -neckCut, H * 0.005);
 
@@ -220,7 +220,7 @@ export function buildClothingParts(
 
     // Ribbed fitted crew collar trim band anchored flush to TopGarment neckline (zero floating gap!)
     if (isSweater || isTshirt) {
-      const collarCutR = H * (isSweater ? 0.036 : 0.037);
+      const collarCutR = H * (isSweater ? 0.031 : 0.032);
       const collarSdf = (ax: number, y: number, z: number) => {
         const rib = Math.sin(Math.atan2(ax, z) * 24) * H * (isSweater ? 0.0004 : 0.00016);
         let d = bodySdf(ax, y, z) - (baseThick + H * (isSweater ? 0.0022 : 0.0014) + rib);
@@ -229,7 +229,7 @@ export function buildClothingParts(
           0, lm.shoulderY + H * 0.012, H * 0.008,
           0, lm.shoulderY + H * 0.14, H * 0.01,
           collarCutR,
-          H * 0.05
+          H * 0.044
         );
         d = smax(d, -cCut, H * 0.004);
         d = smax(d, (neckCutY - H * 0.022) - y, H * 0.003);
@@ -650,8 +650,8 @@ export function buildClothingParts(
     });
 
     const footLen = lm.footLen;
-    const footW = footLen * 0.44;
-    const shoeH = c.shoes.style === 'boots' ? lm.ankleY * 1.72 : lm.ankleY * 1.05;
+    const footW = footLen * 0.47;
+    const shoeH = c.shoes.style === 'boots' ? lm.ankleY * 1.72 : lm.ankleY * 1.08;
     const soleRadialSegs = computeAdaptiveSegments(22, 'secondary', quality, 12);
 
     for (const side of [1, -1] as const) {
@@ -659,29 +659,29 @@ export function buildClothingParts(
       const hx = lm.hipX * side;
 
       const treadRings: LoftRing[] = [
-        { center: new THREE.Vector3(hx, 0, footLen * 0.22), rx: footW * 0.56, rz: footLen * 0.56, squareness: 2.5 },
-        { center: new THREE.Vector3(hx, lm.ankleY * 0.12, footLen * 0.22), rx: footW * 0.57, rz: footLen * 0.56, squareness: 2.5 },
+        { center: new THREE.Vector3(hx, 0, footLen * 0.22), rx: footW * 0.58, rz: footLen * 0.57, squareness: 2.5 },
+        { center: new THREE.Vector3(hx, lm.ankleY * 0.13, footLen * 0.22), rx: footW * 0.59, rz: footLen * 0.57, squareness: 2.5 },
       ];
       skinMesh(`${prefix}ShoeTread`, createLoftGeometry(treadRings, { radialSegments: soleRadialSegs }), treadMat, [`${prefix}Foot`, `${prefix}ToeBase`]);
 
       const soleRings: LoftRing[] = [
-        { center: new THREE.Vector3(hx, lm.ankleY * 0.1, footLen * 0.22), rx: footW * 0.58, rz: footLen * 0.57, squareness: 2.5 },
-        { center: new THREE.Vector3(hx, lm.ankleY * 0.3, footLen * 0.21), rx: footW * 0.56, rz: footLen * 0.55, squareness: 2.45 },
+        { center: new THREE.Vector3(hx, lm.ankleY * 0.11, footLen * 0.22), rx: footW * 0.6, rz: footLen * 0.58, squareness: 2.5 },
+        { center: new THREE.Vector3(hx, lm.ankleY * 0.34, footLen * 0.21), rx: footW * 0.57, rz: footLen * 0.56, squareness: 2.45 },
       ];
       skinMesh(`${prefix}ShoeMidsole`, createLoftGeometry(soleRings, { radialSegments: soleRadialSegs }), soleMat, [`${prefix}Foot`, `${prefix}ToeBase`]);
 
       const shoeSdf = (x: number, y: number, z: number) => {
-        const heel = sdEllipsoid(x, y, z, 0, lm.ankleY * 0.58, -footLen * 0.12, footW * 0.48, shoeH * 0.55, footLen * 0.24);
+        const heel = sdEllipsoid(x, y, z, 0, lm.ankleY * 0.6, -footLen * 0.12, footW * 0.5, shoeH * 0.56, footLen * 0.25);
         const vamp = sdRoundCone(
           x, y, z,
-          0, lm.ankleY * 0.85, -footLen * 0.04,
-          0, lm.ankleY * 0.34, footLen * 0.46,
-          footW * 0.44, footW * 0.48
+          0, lm.ankleY * 0.86, -footLen * 0.04,
+          0, lm.ankleY * 0.36, footLen * 0.46,
+          footW * 0.46, footW * 0.5
         );
-        const toeBox = sdEllipsoid(x, y, z, 0, lm.ankleY * 0.32, footLen * 0.5, footW * 0.5, lm.ankleY * 0.28, footLen * 0.24);
+        const toeBox = sdEllipsoid(x, y, z, 0, lm.ankleY * 0.35, footLen * 0.5, footW * 0.54, lm.ankleY * 0.32, footLen * 0.25);
         let d = smin(heel, vamp, footW * 0.18);
-        d = smin(d, toeBox, footW * 0.16);
-        d = smax(d, lm.ankleY * 0.24 - y, footW * 0.04);
+        d = smin(d, toeBox, footW * 0.18);
+        d = smax(d, lm.ankleY * 0.25 - y, footW * 0.04);
         d = smax(d, y - shoeH, footW * 0.05);
         return d;
       };
